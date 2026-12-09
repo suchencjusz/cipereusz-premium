@@ -11,7 +11,7 @@ from typing import Any
 
 from groq import AsyncGroq
 
-from .persona import BASE_PERSONA, MEMORY_EXTRACTION_PERSONA, REPORT_PERSONA
+from .persona import MEMORY_EXTRACTION_PERSONA, REPORT_PERSONA, get_active_persona
 from .tools import ToolRegistry
 
 log = logging.getLogger(__name__)
@@ -101,7 +101,7 @@ class GroqService:
         self.stats.total_time += float(getattr(usage, "total_time", 0.0) or 0.0)
 
     def build_system_prompt(self, memory_context: str = "") -> str:
-        parts = [BASE_PERSONA]
+        parts = [get_active_persona()]
 
         if memory_context:
             parts.append(memory_context)

@@ -25,6 +25,7 @@ from discord.ext import bridge, commands, tasks
 from dotenv import load_dotenv
 
 from .config import BotConfig, load_config
+from .persona import NIGHT_END_HOUR, NIGHT_START_HOUR, TIMEZONE, get_persona_status
 from .llm import GroqService
 from .logging_setup import setup_logging
 from .memory import MemoryStore
@@ -164,7 +165,7 @@ class CipekBot(bridge.Bot):
         @self.bridge_command(name="pomoc", aliases=["komendy", "help"])
         async def pomoc(ctx: bridge.BridgeContext) -> None:
             embed = discord.Embed(title="komendy", color=discord.Color.dark_teal())
-            embed.add_field(name="info", value="/pomoc /teczka /api /dbtest /uczsie /dolacz /wyjdz /eksport /raport", inline=False)
+            embed.add_field(name="info", value="/pomoc /teczka /api /tryb /dbtest /uczsie /dolacz /wyjdz /eksport /raport", inline=False)
             embed.set_footer(text="dziala tez z prefiksem !")
             await ctx.respond(embed=embed)
 
@@ -299,6 +300,19 @@ class CipekBot(bridge.Bot):
             embed.add_field(name="total time", value=f"{stats.total_time:.3f}s", inline=True)
             embed.add_field(name="queue", value=f"{stats.queue_time:.3f}s", inline=True)
 
+            await ctx.respond(embed=embed)
+
+        @self.bridge_command(name="tryb", aliases=["persona", "mode"])
+        async def tryb(ctx: bridge.BridgeContext) -> None:
+            mode, now_warsaw = get_persona_status()
+            embed = discord.Embed(title="tryb", color=discord.Color.dark_teal())
+            embed.add_field(name="persona", value=mode, inline=True)
+            embed.add_field(name="czas", value=f"{now_warsaw.strftime('%H:%M')} ({TIMEZONE})", inline=True)
+            embed.add_field(
+                name="harmonogram",
+                value=f"noc: {NIGHT_START_HOUR:02d}:00-{NIGHT_END_HOUR - 1:02d}:59 | dzien: {NIGHT_END_HOUR:02d}:00-{NIGHT_START_HOUR - 1:02d}:59",
+                inline=False,
+            )
             await ctx.respond(embed=embed)
 
         @self.bridge_command(name="eksport", aliases=["export", "backup"])

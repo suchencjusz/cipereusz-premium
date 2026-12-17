@@ -4,6 +4,9 @@ Next gen of [cipereusz](https://github.com/suchencjusz/cipereusz) (now with real
 
 ![cipereusz-premium](readme_image.png)
 
+<img width="495" height="66" alt="obraz" src="https://github.com/user-attachments/assets/c4e5f108-99b4-43e1-9c47-4afb1810183a" />
+
+
 ## Setup
 
 Create a `.env` file from `.env.example` and fill in:

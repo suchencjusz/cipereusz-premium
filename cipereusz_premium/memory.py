@@ -1,27 +1,116 @@
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
-from dataclasses import dataclass
-from datetime import datetime, timezone
+import random
+import re
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any, Iterable
 
 import aiosqlite
 
+from .text import content_words, count_shared, fold, mentions_name, search_prefix
+
 log = logging.getLogger(__name__)
+
+SCHEMA_VERSION = 2
+PROFILE_MAX_CHARS = 500
+LORE_MAX_CHARS = 240
+ALIASES_MAX = 8
+# wpis uzyty w odpowiedzi nie wraca sam z siebie przez ten czas
+LORE_COOLDOWN = timedelta(hours=48)
+LORE_KINDS = ("cytat", "przypal", "obietnica", "dlug", "zart", "relacja")
+
+# Stara ekstrakcja brala "@szary cipereuszek" za wyzwisko i zapisywala setki
+# wpisow "X nazwal Y cipereuszkiem". Przy przenosinach bazy odsiewamy je razem
+# z ogolnikami o wulgaryzmach i gifach.
+_OLD_NAME_CALLING_RE = re.compile(r"\b(?:nazyw|nazwa[ln]|zwrac\w* sie|zwroci\w* sie|o?tag(?:owa|uje)|zwala)")
+_OLD_BOT_RE = re.compile(r"\bcip(?:ek|iek|k|er|c|a\b)")
+_OLD_GENERIC_RE = re.compile(r"wulgar")
+_OLD_LINKS_RE = re.compile(r"\b(?:gif|link|udostepni)")
+
+
+def _is_old_junk(text: str) -> bool:
+    folded = fold(text)
+    # wpis zaczynajacy sie od "@" to surowa wiadomosc, zwykle do bota
+    if folded.startswith("@") or _OLD_GENERIC_RE.search(folded):
+        return True
+    return bool(_OLD_NAME_CALLING_RE.search(folded) and _OLD_BOT_RE.search(folded))
+
+
+def _clean_old_profile(text: str) -> str:
+    """Stary profil to fragmenty sklejone " | ", uciete z przodu do 600 znakow."""
+    fragments = [fragment.strip() for fragment in text.split("|")]
+    if len(text) >= 600:
+        fragments = fragments[1:]
+
+    kept: list[str] = []
+    size = 0
+    for fragment in reversed(fragments):
+        folded = fold(fragment)
+        # dluzszy opis ma zwykle cos konkretnego obok wzmianki o gifach
+        generic = len(fragment) < 80 and (_OLD_GENERIC_RE.search(folded) or _OLD_LINKS_RE.search(folded))
+        if not fragment or generic:
+            continue
+        size += len(fragment) + 1
+        if size > PROFILE_MAX_CHARS:
+            break
+        kept.insert(0, fragment)
+    return " ".join(kept)
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 @dataclass(slots=True)
-class UserMemory:
+class UserProfile:
     user_id: str
-    discord_name: str
-    general_vibe: str
-    dirt: list[str]
+    name: str
+    profile: str
+    aliases: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class LoreEntry:
+    id: int
+    kind: str
+    text: str
+    created_at: str
+    last_used_at: str | None
+    tags: str = ""
+    user_ids: set[str] = field(default_factory=set)
+
+    @property
+    def date(self) -> str:
+        return self.created_at[:10]
+
+    @property
+    def words(self) -> set[str]:
+        return content_words(f"{self.text} {self.tags}")
+
+
+@dataclass(slots=True)
+class MessageRecord:
+    message_id: int
+    guild_id: int
+    channel_id: int
+    user_id: str
+    username: str
+    content: str
+    created_at: str
 
 
 class MemoryStore:
     def __init__(self, database_path: str) -> None:
         self.database_path = database_path
         self._connection: aiosqlite.Connection | None = None
+        # jedno polaczenie na wszystkie zadania: bez blokady commit jednego
+        # zadania moglby zapisac polowe zmian drugiego
+        self._lock = asyncio.Lock()
 
     async def open(self) -> None:
         path = Path(self.database_path)
@@ -29,29 +118,11 @@ class MemoryStore:
 
         self._connection = await aiosqlite.connect(self.database_path)
         self._connection.row_factory = aiosqlite.Row
-        
+
         await self._connection.execute("PRAGMA journal_mode=WAL")
         await self._connection.execute("PRAGMA synchronous=NORMAL")
         await self._connection.execute("PRAGMA temp_store=MEMORY")
-        await self._connection.execute(
-            """
-            CREATE TABLE IF NOT EXISTS user_profiles (
-                user_id TEXT PRIMARY KEY,
-                discord_name TEXT NOT NULL,
-                general_vibe TEXT NOT NULL
-            )
-            """
-        )
-        await self._connection.execute(
-            """
-            CREATE TABLE IF NOT EXISTS user_dirt (
-                user_id TEXT NOT NULL,
-                date TEXT NOT NULL,
-                memory_text TEXT NOT NULL
-            )
-            """
-        )
-        await self._connection.commit()
+        await self._migrate()
 
     async def close(self) -> None:
         if self._connection is not None:
@@ -62,6 +133,131 @@ class MemoryStore:
     def is_open(self) -> bool:
         return self._connection is not None
 
+    @property
+    def _db(self) -> aiosqlite.Connection:
+        if self._connection is None:
+            raise RuntimeError("baza pamieci nie jest otwarta")
+        return self._connection
+
+    async def _fetchall(self, sql: str, params: Iterable[Any] = ()) -> list[aiosqlite.Row]:
+        async with self._db.execute(sql, tuple(params)) as cursor:
+            return list(await cursor.fetchall())
+
+    async def _fetchone(self, sql: str, params: Iterable[Any] = ()) -> aiosqlite.Row | None:
+        async with self._db.execute(sql, tuple(params)) as cursor:
+            return await cursor.fetchone()
+
+    # --- schemat -------------------------------------------------------------
+
+    async def _migrate(self) -> None:
+        row = await self._fetchone("PRAGMA user_version")
+        version = int(row[0]) if row is not None else 0
+        if version >= SCHEMA_VERSION:
+            return
+
+        old_table = await self._fetchone(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'user_profiles'"
+        )
+        if old_table is not None:
+            backup_path = f"{self.database_path}.przed-v{SCHEMA_VERSION}.sqlite3"
+            if not Path(backup_path).exists():
+                await self.export_to(backup_path)
+                log.info("teczka: kopia starej bazy: %s", backup_path)
+
+        try:
+            # bez jawnego BEGIN sqlite3 commitowalby kazde CREATE osobno
+            await self._db.execute("BEGIN")
+            for statement in (
+                """
+                CREATE TABLE IF NOT EXISTS user_profiles (
+                    user_id TEXT PRIMARY KEY,
+                    discord_name TEXT NOT NULL,
+                    general_vibe TEXT NOT NULL
+                )
+                """,
+                "ALTER TABLE user_profiles ADD COLUMN aliases TEXT NOT NULL DEFAULT '[]'",
+                """
+                CREATE TABLE lore (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    guild_id TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    tags TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    last_used_at TEXT
+                )
+                """,
+                "CREATE INDEX lore_guild ON lore (guild_id, created_at)",
+                """
+                CREATE TABLE lore_users (
+                    lore_id INTEGER NOT NULL,
+                    user_id TEXT NOT NULL,
+                    PRIMARY KEY (lore_id, user_id)
+                ) WITHOUT ROWID
+                """,
+                "CREATE INDEX lore_users_user ON lore_users (user_id)",
+                "CREATE VIRTUAL TABLE lore_fts USING fts5(body)",
+                """
+                CREATE TABLE pending_messages (
+                    message_id INTEGER PRIMARY KEY,
+                    guild_id INTEGER NOT NULL,
+                    channel_id INTEGER NOT NULL,
+                    user_id TEXT NOT NULL,
+                    username TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """,
+                """
+                CREATE TABLE hits (
+                    message_id INTEGER PRIMARY KEY,
+                    guild_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    prompt TEXT NOT NULL,
+                    reply TEXT NOT NULL,
+                    stars INTEGER NOT NULL
+                )
+                """,
+                "CREATE TABLE learned_channels (channel_id INTEGER PRIMARY KEY, last_message_id INTEGER NOT NULL)",
+            ):
+                await self._db.execute(statement)
+
+            moved = 0
+            old_dirt = await self._fetchone(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'user_dirt'"
+            )
+            if old_dirt is not None:
+                names: dict[str, str] = {}
+                for row in await self._fetchall("SELECT user_id, discord_name, general_vibe FROM user_profiles"):
+                    user_id = str(row["user_id"])
+                    # model wpisywal tez id z przykladu ("123"), prawdziwe maja 17-20 cyfr
+                    if len(user_id) < 17:
+                        await self._db.execute("DELETE FROM user_profiles WHERE user_id = ?", (user_id,))
+                        continue
+                    names[user_id] = str(row["discord_name"])
+                    await self._db.execute(
+                        "UPDATE user_profiles SET general_vibe = ? WHERE user_id = ?",
+                        (_clean_old_profile(str(row["general_vibe"])), user_id),
+                    )
+
+                # stare brudy nie maja zapisanego serwera, guild_id='' znaczy "kazdy"
+                for dirt in await self._fetchall("SELECT user_id, date, memory_text FROM user_dirt ORDER BY date"):
+                    user_id, text = str(dirt["user_id"]), str(dirt["memory_text"])
+                    if len(user_id) < 17 or _is_old_junk(text):
+                        continue
+                    name = names.get(user_id, "")
+                    if name and not mentions_name(fold(text), name):
+                        text = f"{name}: {text}"
+                    moved += await self._insert_lore("", "przypal", text, [user_id], str(dirt["date"]))
+                await self._db.execute("DROP TABLE user_dirt")
+
+            await self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            await self._db.commit()
+        except Exception:
+            await self._db.rollback()
+            raise
+        log.info("teczka: baza w wersji %d, przeniesiono %d brudow", SCHEMA_VERSION, moved)
+
     async def export_to(self, dest_path: str) -> None:
         """Robi bezpieczna, spojna kopie bazy do dest_path.
 
@@ -70,8 +266,6 @@ class MemoryStore:
         pliku -wal albo zlapac baze w trakcie zapisu. Uzywamy do tego API
         backup() z sqlite3 (przez aiosqlite), ktore robi to poprawnie.
         """
-        assert self._connection is not None
-
         path = Path(dest_path)
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.exists():
@@ -79,152 +273,373 @@ class MemoryStore:
 
         dest = await aiosqlite.connect(dest_path)
         try:
-            await self._connection.backup(dest)
+            await self._db.backup(dest)
         finally:
             await dest.close()
 
-    async def upsert_profile(self, user_id: str, discord_name: str, general_vibe: str) -> None:
-        assert self._connection is not None
+    # --- ludzie --------------------------------------------------------------
 
-        general_vibe = general_vibe.strip()
+    @staticmethod
+    def _to_profile(row: aiosqlite.Row) -> UserProfile:
+        try:
+            aliases = [str(alias) for alias in json.loads(row["aliases"])]
+        except (TypeError, ValueError):
+            aliases = []
+        return UserProfile(str(row["user_id"]), str(row["discord_name"]), str(row["general_vibe"]), aliases)
 
-        # KLUCZOWA POPRAWKA: wczesniej kazda nowa ekstrakcja pamieci nadpisywala
-        # general_vibe w calosci, wiec bot efektywnie "zapominal" wszystko co
-        # wiedzial o kims, jak tylko ktos wpadl w kolejna partie do analizy.
-        # Teraz doklejamy nowa informacje do starej (z limitem dlugosci), zamiast
-        # ja kasowac.
-        async with self._connection.execute(
-            "SELECT general_vibe FROM user_profiles WHERE user_id = ?",
-            (user_id,),
-        ) as cursor:
-            existing = await cursor.fetchone()
+    async def get_profile(self, user_id: str) -> UserProfile | None:
+        row = await self._fetchone("SELECT * FROM user_profiles WHERE user_id = ?", (user_id,))
+        return self._to_profile(row) if row is not None else None
 
-        if existing is not None:
-            old_vibe = str(existing["general_vibe"] or "").strip()
-            if not general_vibe:
-                general_vibe = old_vibe
-            elif old_vibe and old_vibe.lower() not in general_vibe.lower():
-                merged = f"{old_vibe} | {general_vibe}"
-                # ograniczamy dlugosc zeby nie rosla w nieskonczonosc, zachowujac
-                # najnowsze (najciekawsze) informacje
-                general_vibe = merged[-600:]
+    async def get_profiles(self, user_ids: Iterable[str]) -> list[UserProfile]:
+        ids = list(dict.fromkeys(user_ids))
+        if not ids:
+            return []
+        marks = ",".join("?" * len(ids))
+        rows = await self._fetchall(f"SELECT * FROM user_profiles WHERE user_id IN ({marks})", ids)
+        by_id = {str(row["user_id"]): self._to_profile(row) for row in rows}
+        return [by_id[user_id] for user_id in ids if user_id in by_id]
 
-        await self._connection.execute(
+    async def save_profile(
+        self, user_id: str, name: str, profile: str, aliases: Iterable[str] = ()
+    ) -> None:
+        """Zapisuje profil w calosci (model dostaje stary i zwraca zaktualizowany)."""
+        async with self._lock:
+            existing = await self.get_profile(user_id)
+            profile = profile.strip()[:PROFILE_MAX_CHARS]
+            merged = list(existing.aliases) if existing is not None else []
+
+            if existing is not None:
+                profile = profile or existing.profile
+                if fold(existing.name) != fold(name):
+                    merged.append(existing.name)
+
+            seen = {fold(name)}
+            unique: list[str] = []
+            for alias in [*merged, *aliases]:
+                alias = str(alias).strip()
+                if 3 <= len(alias) <= 32 and fold(alias) not in seen:
+                    seen.add(fold(alias))
+                    unique.append(alias)
+
+            await self._db.execute(
+                """
+                INSERT INTO user_profiles (user_id, discord_name, general_vibe, aliases)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    discord_name = excluded.discord_name,
+                    general_vibe = excluded.general_vibe,
+                    aliases = excluded.aliases
+                """,
+                (user_id, name, profile, json.dumps(unique[-ALIASES_MAX:], ensure_ascii=False)),
+            )
+            await self._db.commit()
+
+    async def find_people(self, text: str) -> list[str]:
+        """Id osob, ktorych nick albo ksywka pada w tekscie."""
+        folded = fold(text)
+        if not folded.strip():
+            return []
+        rows = await self._fetchall("SELECT * FROM user_profiles")
+        return [
+            profile.user_id
+            for profile in map(self._to_profile, rows)
+            if any(mentions_name(folded, name) for name in (profile.name, *profile.aliases))
+        ]
+
+    # --- lore ----------------------------------------------------------------
+
+    async def _lore_from_rows(self, rows: Iterable[aiosqlite.Row]) -> list[LoreEntry]:
+        entries = {
+            int(row["id"]): LoreEntry(
+                int(row["id"]), str(row["kind"]), str(row["text"]), str(row["created_at"]),
+                row["last_used_at"], str(row["tags"]),
+            )
+            for row in rows
+        }
+        if entries:
+            marks = ",".join("?" * len(entries))
+            for row in await self._fetchall(
+                f"SELECT lore_id, user_id FROM lore_users WHERE lore_id IN ({marks})", entries
+            ):
+                entries[int(row["lore_id"])].user_ids.add(str(row["user_id"]))
+        return list(entries.values())
+
+    async def _match_lore(self, guild_id: str, words: Iterable[str], limit: int) -> list[LoreEntry]:
+        # slowa to samo [a-z0-9], wiec sa bezpieczne w skladni fts5
+        query = " OR ".join(f"{prefix}*" for prefix in sorted({search_prefix(word) for word in words}))
+        if not query:
+            return []
+        rows = await self._fetchall(
             """
-            INSERT INTO user_profiles (user_id, discord_name, general_vibe)
-            VALUES (?, ?, ?)
-            ON CONFLICT(user_id) DO UPDATE SET
-                discord_name = excluded.discord_name,
-                general_vibe = excluded.general_vibe
+            SELECT lore.* FROM lore_fts JOIN lore ON lore.id = lore_fts.rowid
+            WHERE lore_fts MATCH ? AND lore.guild_id IN (?, '')
+            ORDER BY bm25(lore_fts) LIMIT ?
             """,
-            (user_id, discord_name, general_vibe),
+            (query, guild_id, limit),
         )
+        return await self._lore_from_rows(rows)
 
-        await self._connection.commit()
-        log.debug("teczka: zaktualizowano profil user_id=%s dlugosc_vibe=%d", user_id, len(general_vibe))
+    async def _insert_lore(
+        self,
+        guild_id: str,
+        kind: str,
+        text: str,
+        user_ids: Iterable[str],
+        created_at: str,
+        tags: Iterable[str] = (),
+    ) -> bool:
+        """Dodaje wpis, o ile nie ma juz prawie takiego samego. Bez commita."""
+        text = " ".join(text.split())[:LORE_MAX_CHARS]
+        if not text:
+            return False
 
-    async def add_dirt(self, user_id: str, memory_text: str) -> None:
-        assert self._connection is not None
+        ids = {user_id for user_id in user_ids if user_id}
+        words = content_words(text)
+        for other in await self._match_lore(guild_id, words, 10):
+            other_words = content_words(other.text)
+            shared = min(count_shared(words, other_words), count_shared(other_words, words))
+            if shared / max(len(words), len(other_words), 1) >= 0.7 and (not ids or not other.user_ids or ids & other.user_ids):
+                return False
 
-        await self._connection.execute(
-            "INSERT INTO user_dirt (user_id, date, memory_text) VALUES (?, ?, ?)",
-            (user_id, datetime.now(timezone.utc).isoformat(), memory_text),
+        tag_text = " ".join(tags)[:LORE_MAX_CHARS]
+        cursor = await self._db.execute(
+            "INSERT INTO lore (guild_id, kind, text, tags, created_at) VALUES (?, ?, ?, ?, ?)",
+            (guild_id, kind if kind in LORE_KINDS else "przypal", text, tag_text, created_at),
         )
-
-        await self._connection.commit()
-        log.debug("teczka: dodano brud user_id=%s tresc=%r", user_id, memory_text[:80])
-
-    async def get_user_memory(self, user_id: str) -> UserMemory | None:
-        assert self._connection is not None
-
-        async with self._connection.execute(
-            "SELECT user_id, discord_name, general_vibe FROM user_profiles WHERE user_id = ?",
-            (user_id,),
-        ) as cursor:
-            profile = await cursor.fetchone()
-
-        if profile is None:
-            return None
-
-        async with self._connection.execute(
-            "SELECT memory_text FROM user_dirt WHERE user_id = ? ORDER BY RANDOM() LIMIT 3",
-            (user_id,),
-        ) as cursor:
-            dirt_rows = await cursor.fetchall()
-
-        return UserMemory(
-            user_id=str(profile["user_id"]),
-            discord_name=str(profile["discord_name"]),
-            general_vibe=str(profile["general_vibe"]),
-            dirt=[str(row["memory_text"]) for row in dirt_rows],
+        lore_id = cursor.lastrowid
+        await cursor.close()
+        await self._db.execute("INSERT INTO lore_fts (rowid, body) VALUES (?, ?)", (lore_id, fold(f"{text} {tag_text}")))
+        await self._db.executemany(
+            "INSERT INTO lore_users (lore_id, user_id) VALUES (?, ?)", [(lore_id, user_id) for user_id in ids]
         )
+        return True
+
+    async def add_lore(
+        self,
+        guild_id: int,
+        kind: str,
+        text: str,
+        user_ids: Iterable[str],
+        created_at: str | None = None,
+        tags: Iterable[str] = (),
+    ) -> bool:
+        async with self._lock:
+            try:
+                added = await self._insert_lore(
+                    str(guild_id), kind, text, user_ids, created_at or _utc_now().isoformat(), tags
+                )
+                await self._db.commit()
+            except Exception:
+                await self._db.rollback()
+                raise
+        return added
+
+    async def recall(
+        self, guild_id: int, user_ids: Iterable[str], text: str, limit: int = 4
+    ) -> list[LoreEntry]:
+        """Wybiera wspomnienia pasujace do osob i tematu rozmowy."""
+        people = {user_id for user_id in user_ids if user_id}
+        words = content_words(text)
+        candidates = {entry.id: entry for entry in await self._match_lore(str(guild_id), words, 40)}
+
+        if people:
+            marks = ",".join("?" * len(people))
+            rows = await self._fetchall(
+                f"""
+                SELECT * FROM lore WHERE guild_id IN (?, '')
+                AND id IN (SELECT lore_id FROM lore_users WHERE user_id IN ({marks}))
+                ORDER BY RANDOM() LIMIT 40
+                """,
+                (str(guild_id), *people),
+            )
+            for entry in await self._lore_from_rows(rows):
+                candidates.setdefault(entry.id, entry)
+
+        rested_before = (_utc_now() - LORE_COOLDOWN).isoformat()
+        topical: list[tuple[float, LoreEntry]] = []
+        personal: list[tuple[float, LoreEntry]] = []
+        for entry in candidates.values():
+            if entry.last_used_at is not None and entry.last_used_at > rested_before:
+                continue
+            overlap = count_shared(words, entry.words)
+            about_people = bool(people & entry.user_ids)
+            score = 2 * overlap + 1.5 * about_people + random.random()
+            if overlap:
+                topical.append((score, entry))
+            elif about_people:
+                personal.append((score, entry))
+
+        topical.sort(key=lambda item: item[0], reverse=True)
+        personal.sort(key=lambda item: item[0], reverse=True)
+        # wpisy o osobie, ale nie na temat: najwyzej dwa, zeby nie rozpraszaly
+        chosen = [*topical[:limit], *personal[:2]][:limit]
+        return [entry for _, entry in chosen]
+
+    async def search_lore(
+        self, guild_id: int, text: str, user_ids: Iterable[str] = (), limit: int = 8
+    ) -> list[LoreEntry]:
+        """Szukanie na zadanie: bez przerwy po uzyciu i bez losowosci."""
+        people = set(user_ids)
+        found = await self._match_lore(str(guild_id), content_words(text), 60)
+        if people:
+            about = [entry for entry in found if entry.user_ids & people]
+            known = {entry.id for entry in about}
+            about += [e for e in await self.user_lore(guild_id, people, limit) if e.id not in known]
+            found = about
+        return found[:limit]
+
+    async def user_lore(self, guild_id: int, user_ids: Iterable[str], limit: int = 10) -> list[LoreEntry]:
+        ids = list(user_ids)
+        if not ids:
+            return []
+        marks = ",".join("?" * len(ids))
+        rows = await self._fetchall(
+            f"""
+            SELECT * FROM lore WHERE guild_id IN (?, '')
+            AND id IN (SELECT lore_id FROM lore_users WHERE user_id IN ({marks}))
+            ORDER BY created_at DESC LIMIT ?
+            """,
+            (str(guild_id), *ids, limit),
+        )
+        return await self._lore_from_rows(rows)
+
+    async def mark_used(self, entries: Iterable[LoreEntry], reply: str) -> int:
+        """Daje przerwe wpisom, do ktorych odpowiedz faktycznie nawiazala."""
+        reply_words = content_words(reply)
+        used = [entry.id for entry in entries if count_shared(reply_words, content_words(entry.text)) >= 2]
+        if used:
+            async with self._lock:
+                await self._db.executemany(
+                    "UPDATE lore SET last_used_at = ? WHERE id = ?",
+                    [(_utc_now().isoformat(), lore_id) for lore_id in used],
+                )
+                await self._db.commit()
+        return len(used)
+
+    # --- kolejka do nauki ----------------------------------------------------
+
+    async def add_pending(self, message: MessageRecord) -> None:
+        async with self._lock:
+            await self._db.execute(
+                "INSERT OR IGNORE INTO pending_messages VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    message.message_id, message.guild_id, message.channel_id, message.user_id,
+                    message.username, message.content, message.created_at,
+                ),
+            )
+            await self._db.commit()
+
+    async def get_pending(self, guild_id: int) -> list[MessageRecord]:
+        rows = await self._fetchall(
+            "SELECT * FROM pending_messages WHERE guild_id = ? ORDER BY message_id", (guild_id,)
+        )
+        return [MessageRecord(*row) for row in rows]
+
+    async def delete_pending(self, message_ids: Iterable[int]) -> None:
+        async with self._lock:
+            await self._db.executemany(
+                "DELETE FROM pending_messages WHERE message_id = ?", [(mid,) for mid in message_ids]
+            )
+            await self._db.commit()
+
+    async def get_learned_until(self, channel_id: int) -> int | None:
+        row = await self._fetchone(
+            "SELECT last_message_id FROM learned_channels WHERE channel_id = ?", (channel_id,)
+        )
+        return int(row[0]) if row is not None else None
+
+    async def set_learned_until(self, channel_id: int, message_id: int) -> None:
+        async with self._lock:
+            await self._db.execute(
+                "INSERT OR REPLACE INTO learned_channels VALUES (?, ?)", (channel_id, message_id)
+            )
+            await self._db.commit()
+
+    # --- teksty z gwiazdkami -------------------------------------------------
+
+    async def save_hit(
+        self, message_id: int, guild_id: int, user_id: str, prompt: str, reply: str, stars: int
+    ) -> None:
+        async with self._lock:
+            await self._db.execute(
+                "INSERT OR REPLACE INTO hits VALUES (?, ?, ?, ?, ?, ?)",
+                (message_id, str(guild_id), user_id, prompt, reply, stars),
+            )
+            await self._db.commit()
+
+    async def delete_hit(self, message_id: int) -> None:
+        async with self._lock:
+            await self._db.execute("DELETE FROM hits WHERE message_id = ?", (message_id,))
+            await self._db.commit()
+
+    async def get_hits(self, guild_id: int, limit: int = 3) -> list[tuple[str, str]]:
+        rows = await self._fetchall(
+            "SELECT prompt, reply FROM hits WHERE guild_id = ? ORDER BY RANDOM() LIMIT ?",
+            (str(guild_id), limit),
+        )
+        return [(str(row["prompt"]), str(row["reply"])) for row in rows]
+
+    # --- zapominanie ---------------------------------------------------------
+
+    async def _delete_lore(self, ids: list[int]) -> None:
+        params = [(lore_id,) for lore_id in ids]
+        await self._db.executemany("DELETE FROM lore WHERE id = ?", params)
+        await self._db.executemany("DELETE FROM lore_users WHERE lore_id = ?", params)
+        await self._db.executemany("DELETE FROM lore_fts WHERE rowid = ?", params)
+
+    async def forget_entry(self, user_id: str, lore_id: int) -> bool:
+        """Kasuje jeden wpis, ale tylko jesli dotyczy tej osoby."""
+        async with self._lock:
+            row = await self._fetchone(
+                "SELECT 1 FROM lore_users WHERE lore_id = ? AND user_id = ?", (lore_id, user_id)
+            )
+            if row is None:
+                return False
+            await self._delete_lore([lore_id])
+            await self._db.commit()
+        return True
+
+    async def forget_user(self, user_id: str) -> int:
+        async with self._lock:
+            try:
+                rows = await self._fetchall("SELECT lore_id FROM lore_users WHERE user_id = ?", (user_id,))
+                ids = [int(row[0]) for row in rows]
+                await self._delete_lore(ids)
+                for table in ("user_profiles", "pending_messages", "hits"):
+                    await self._db.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
+                await self._db.commit()
+            except Exception:
+                await self._db.rollback()
+                raise
+        return len(ids)
+
+    # --- diagnostyka ---------------------------------------------------------
 
     async def get_stats(self) -> dict[str, int]:
-        assert self._connection is not None
-
-        async with self._connection.execute("SELECT COUNT(*) AS total FROM user_profiles") as cursor:
-            profiles_row = await cursor.fetchone()
-
-        async with self._connection.execute("SELECT COUNT(*) AS total FROM user_dirt") as cursor:
-            dirt_row = await cursor.fetchone()
-
-        return {
-            "profiles": int(profiles_row["total"]) if profiles_row is not None else 0,
-            "dirt": int(dirt_row["total"]) if dirt_row is not None else 0,
-        }
-
-    async def get_user_dirt_count(self, user_id: str) -> int:
-        assert self._connection is not None
-
-        async with self._connection.execute(
-            "SELECT COUNT(*) AS total FROM user_dirt WHERE user_id = ?",
-            (user_id,),
-        ) as cursor:
-            row = await cursor.fetchone()
-
-        return int(row["total"]) if row is not None else 0
+        stats: dict[str, int] = {}
+        for key, table in (
+            ("profiles", "user_profiles"), ("lore", "lore"), ("hits", "hits"), ("pending", "pending_messages"),
+        ):
+            row = await self._fetchone(f"SELECT COUNT(*) FROM {table}")
+            stats[key] = int(row[0]) if row is not None else 0
+        return stats
 
     async def health_check(self) -> dict[str, bool | str]:
-        assert self._connection is not None
+        """Probny zapis i odczyt, zawsze wycofywany."""
+        token = f"healthcheck:{_utc_now().isoformat()}"
+        async with self._lock:
+            try:
+                await self._db.execute(
+                    "INSERT INTO user_profiles (user_id, discord_name, general_vibe) VALUES (?, ?, ?)",
+                    (token, "healthcheck", "ok"),
+                )
+                await self._insert_lore(token, "zart", "healthcheck zapis probny", [token], _utc_now().isoformat())
+                profile_ok = await self.get_profile(token) is not None
+                lore_ok = bool(await self._match_lore(token, {"healthcheck"}, 1))
+            except Exception as exc:
+                return {"ok": False, "error": type(exc).__name__}
+            finally:
+                await self._db.rollback()
 
-        now = datetime.now(timezone.utc).isoformat()
-        token = f"healthcheck:{now}"
-        profile_ok = False
-        dirt_ok = False
-        savepoint_created = False
-
-        try:
-            await self._connection.execute("SAVEPOINT healthcheck")
-            savepoint_created = True
-
-            await self._connection.execute(
-                "INSERT INTO user_profiles (user_id, discord_name, general_vibe) VALUES (?, ?, ?)",
-                (token, "healthcheck", "ok"),
-            )
-            await self._connection.execute(
-                "INSERT INTO user_dirt (user_id, date, memory_text) VALUES (?, ?, ?)",
-                (token, now, "healthcheck"),
-            )
-
-            async with self._connection.execute(
-                "SELECT user_id FROM user_profiles WHERE user_id = ?",
-                (token,),
-            ) as cursor:
-                profile_ok = await cursor.fetchone() is not None
-
-            async with self._connection.execute(
-                "SELECT memory_text FROM user_dirt WHERE user_id = ?",
-                (token,),
-            ) as cursor:
-                dirt_ok = await cursor.fetchone() is not None
-        except Exception as exc:
-            return {"ok": False, "error": type(exc).__name__}
-        finally:
-            if savepoint_created:
-                try:
-                    await self._connection.execute("ROLLBACK TO healthcheck")
-                    await self._connection.execute("RELEASE healthcheck")
-                except Exception:
-                    pass
-
-        return {"ok": profile_ok and dirt_ok, "profile_ok": profile_ok, "dirt_ok": dirt_ok}
+        return {"ok": profile_ok and lore_ok, "profile_ok": profile_ok, "lore_ok": lore_ok}

@@ -15,11 +15,14 @@ Create a `.env` file from `.env.example` and fill in:
 - `GROQ_API_KEY`
 - `GROQ_CHAT_MODEL`
 - `GROQ_VISION_MODEL`
+- `GROQ_FALLBACK_MODEL`, `GROQ_MEMORY_MODEL`
+- `OPENROUTER_API_KEY`, `OPENROUTER_MODEL`, `OPENROUTER_VISION_MODEL`
 - `DATABASE_PATH`
 - `RANDOM_REPLY_CHANCE`
 - `IDLE_SECONDS`
 - `MEMORY_BATCH_SIZE`
 - `MEMORY_RECENT_MESSAGES`
+- `CONTEXT_MESSAGES`
 - `MENTION_REPLY_LIMIT`
 - `ADMIN_USER_ID`
 - `BOT_PING_ID`
@@ -40,4 +43,10 @@ Pelny opis kazdej zmiennej jest w `.env.example`.
 
 ```bash
 docker compose up --build
+```
+
+## Porownanie modeli
+
+```bash
+docker compose run --rm cipereusz-premium python -m cipereusz_premium.compare
 ```

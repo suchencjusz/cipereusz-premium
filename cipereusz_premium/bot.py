@@ -13,7 +13,8 @@ import urllib.parse
 import urllib.request
 import zipfile
 from collections import defaultdict, deque
-from dataclasses import dataclass
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -25,10 +26,27 @@ from discord.ext import bridge, commands, tasks
 from dotenv import load_dotenv
 
 from .config import BotConfig, load_config
-from .persona import NIGHT_END_HOUR, NIGHT_START_HOUR, TIMEZONE, get_persona_status
+from .persona import (
+    NIGHT_END_HOUR,
+    NIGHT_START_HOUR,
+    REPLY_REMINDER,
+    TIMEZONE,
+    build_persona,
+    get_persona_status,
+)
 from .llm import GroqService
 from .logging_setup import setup_logging
-from .memory import MemoryStore
+from .memory import LoreEntry, MemoryStore, MessageRecord
+from .text import (
+    ChatTurn,
+    build_history,
+    drop_name_pings,
+    drop_raw_mentions,
+    drop_urls,
+    fold,
+    truncate_words,
+    worth_learning,
+)
 from .tools import create_default_tools
 from .voice import VOICE_STACK_AVAILABLE, VoiceSession, contains_trigger
 
@@ -52,29 +70,6 @@ def _now_local() -> datetime:
     return datetime.now(_get_local_tz())
 
 
-def _truncate_reply(text: str, limit: int) -> str:
-    """Ucina tekst do limit znakow, ale na granicy slowa (spacji) zamiast w
-    polowie wyrazu - poprzednio safe_reply[:limit] potrafilo urwac slowo w
-    polowie, i co gorsza glos mowil caly nieucinany tekst podczas gdy na
-    czacie leciala urwana wersja (dwie rozne dlugosci tej samej odpowiedzi).
-    Teraz to jest jedyne miejsce ucinania - i tekst, i glos uzywaja wyniku
-    tej funkcji, wiec zawsze sie zgadzaja.
-    """
-    text = text.strip()
-    if len(text) <= limit:
-        return text
-
-    truncated = text[:limit]
-    last_space = truncated.rfind(" ")
-    # tnij na spacji tylko jesli nie ucina to za duzo (np. gdy spacja jest
-    # blisko konca limitu) - inaczej lepiej twarde ciecie niz urwanie 30%+
-    # tekstu
-    if last_space > limit * 0.6:
-        truncated = truncated[:last_space]
-
-    return truncated.strip()
-
-
 def _is_image_attachment(attachment: discord.Attachment) -> bool:
     content_type = (attachment.content_type or "").lower()
 
@@ -91,14 +86,21 @@ _NUMERIC_PING_RE = re.compile(r"(?<![\w/])@(\d{6,20})")
 _KRANUS_IMAGES_URL = "https://kranus.pro/obrazki.html"
 
 
-@dataclass(slots=True)
-class MessageRecord:
-    message_id: int
-    channel_id: int
-    user_id: str
-    username: str
-    content: str
-    created_at: str
+_USER_ID_RE = re.compile(r"\d{17,20}")
+
+# ile znakow jednej wiadomosci trafia do kontekstu rozmowy
+_TURN_MAX_CHARS = 250
+# ktos wprost pyta o przeszlosc: szukamy szerzej i bez przerwy dla uzytych wspomnien
+_MEMORY_QUESTION_RE = re.compile(
+    r"\b(?:pamieta\w*|przypomnij|(?:co|kto|kiedy)\b.{0,30}\b(?:mowil|powiedzial|pisal|obiecal|zrobil|odjebal)\w*"
+    r"|(?:kto|co|ile)\b.{0,30}\bwisi\w*)"
+)
+_PROACTIVE_MAX_TOKENS = 120
+_REPLY_MAX_TOKENS = 220
+_STAR_EMOJI = "⭐"
+_STAR_THRESHOLD = 2
+_HIT_MAX_CHARS = 250
+_EMPTY_REPLY = "no i sie zesralo"
 
 
 @dataclass(slots=True)
@@ -107,7 +109,26 @@ class ToolContext:
     channel_id: int
     target_user_id: int
     ping_used: bool = False
-    image_used: bool = False
+    image_url: str = ""
+
+
+# osobny dla kazdego zadania asyncio, wiec dwie rozmowy naraz sie nie mieszaja
+_tool_context: ContextVar[ToolContext | None] = ContextVar("tool_context", default=None)
+
+
+@dataclass(slots=True)
+class Draft:
+    """Gotowa odpowiedz: tekst, oznaczenie i gif ida w jednej wiadomosci."""
+
+    text: str
+    ping_user_id: int | None = None
+    image_url: str = ""
+    lore: list[LoreEntry] = field(default_factory=list)
+
+    @property
+    def content(self) -> str:
+        ping = f"<@{self.ping_user_id}>" if self.ping_user_id is not None else ""
+        return " ".join(part for part in (ping, self.text, self.image_url) if part)
 
 
 class CipekBot(bridge.Bot):
@@ -135,15 +156,20 @@ class CipekBot(bridge.Bot):
             vision_model=config.groq_vision_model,
             tools=self.tools,
             stt_model=config.groq_stt_model,
+            fallback_model=config.groq_fallback_model,
+            memory_model=config.groq_memory_model,
+            openrouter_key=config.openrouter_api_key,
+            openrouter_model=config.openrouter_model,
+            openrouter_vision_model=config.openrouter_vision_model,
         )
         self.recent_messages: dict[int, deque[MessageRecord]] = defaultdict(
             lambda: deque(maxlen=self.config.memory_recent_messages)
         )
-        # kolejka wiadomosci oczekujacych na ekstrakcje do teczki - NIE jest
-        # ograniczona tak ciasno jak recent_messages (ktore sluzy tylko do
-        # budowania krotkiego kontekstu odpowiedzi), zeby nic nie wypadalo
-        # z pamieci zanim zdazy zostac przetworzone
-        self.pending_memory: dict[int, list[MessageRecord]] = defaultdict(list)
+        # rozmowa per kanal, razem z wlasnymi wiadomosciami bota
+        self.channel_history: dict[int, deque[ChatTurn]] = defaultdict(
+            lambda: deque(maxlen=self.config.context_messages)
+        )
+        self._history_loaded: set[int] = set()
         self.recent_participants: dict[int, deque[tuple[str, str]]] = defaultdict(lambda: deque(maxlen=64))
         self.recent_images: dict[int, deque[str]] = defaultdict(
             lambda: deque(maxlen=self.config.recent_images_max)
@@ -153,7 +179,6 @@ class CipekBot(bridge.Bot):
         self.message_counter: dict[int, int] = defaultdict(int)
         self.next_random_ping: dict[int, datetime] = {}
         self._summarize_inflight: set[int] = set()
-        self._tool_context: ToolContext | None = None
         self._kranus_cache: list[str] = []
         self._kranus_cache_time: datetime | None = None
         self.voice_sessions: dict[int, VoiceSession] = {}
@@ -165,7 +190,7 @@ class CipekBot(bridge.Bot):
         @self.bridge_command(name="pomoc", aliases=["komendy", "help"])
         async def pomoc(ctx: bridge.BridgeContext) -> None:
             embed = discord.Embed(title="komendy", color=discord.Color.dark_teal())
-            embed.add_field(name="info", value="/pomoc /teczka /api /tryb /dbtest /uczsie /dolacz /wyjdz /eksport /raport", inline=False)
+            embed.add_field(name="info", value="/pomoc /pamiec /zapomnij /teczka /api /tryb /dbtest /uczsie /dolacz /wyjdz /eksport /raport", inline=False)
             embed.set_footer(text="dziala tez z prefiksem !")
             await ctx.respond(embed=embed)
 
@@ -175,12 +200,52 @@ class CipekBot(bridge.Bot):
                 await ctx.respond("nie dla ciebie", ephemeral=True)
                 return
             stats = await self.memory.get_stats()
-            user_dirt = await self.memory.get_user_dirt_count(str(ctx.author.id))
             embed = discord.Embed(title="teczka", color=discord.Color.dark_teal())
-            embed.add_field(name="profile", value=str(stats["profiles"],), inline=True)
-            embed.add_field(name="brudy", value=str(stats["dirt"],), inline=True)
-            embed.add_field(name="twoje", value=str(user_dirt), inline=True)
+            embed.add_field(name="profile", value=str(stats["profiles"]), inline=True)
+            embed.add_field(name="wspomnienia", value=str(stats["lore"]), inline=True)
+            embed.add_field(name="hity z gwiazdka", value=str(stats["hits"]), inline=True)
+            embed.add_field(name="w kolejce", value=str(stats["pending"]), inline=True)
             await ctx.respond(embed=embed)
+
+        @self.bridge_command(name="pamiec", aliases=["comniewiesz"])
+        async def pamiec(ctx: bridge.BridgeContext) -> None:
+            """pokazuje co cipek o tobie pamieta"""
+            if ctx.guild is None:
+                await ctx.respond("to dziala tylko na serwerze", ephemeral=True)
+                return
+            user_id = str(ctx.author.id)
+            profile = await self.memory.get_profile(user_id)
+            entries = await self.memory.user_lore(ctx.guild.id, [user_id], limit=10)
+            if profile is None and not entries:
+                await ctx.respond("nic na ciebie nie mam", ephemeral=True)
+                return
+
+            lines: list[str] = []
+            if profile is not None:
+                lines.append(profile.profile or "opisu jeszcze brak")
+                if profile.aliases:
+                    lines.append(f"ksywki: {', '.join(profile.aliases)}")
+            lines += [f"**{entry.id}** [{entry.date}] {entry.text}" for entry in entries]
+            embed = discord.Embed(
+                title="twoja teczka", description="\n\n".join(lines), color=discord.Color.dark_teal()
+            )
+            embed.set_footer(text="/zapomnij <numer> albo /zapomnij wszystko")
+            await ctx.respond(embed=embed, ephemeral=True)
+
+        @self.bridge_command(name="zapomnij", aliases=["forget"])
+        async def zapomnij(ctx: bridge.BridgeContext, co: str = "") -> None:
+            """kasuje wpis o tobie (numer z /pamiec) albo wszystko"""
+            user_id = str(ctx.author.id)
+            co = co.strip().lower()
+            if co == "wszystko":
+                removed = await self.memory.forget_user(user_id)
+                message = f"skasowane: profil i wspomnienia ({removed})"
+            elif co.isdecimal():
+                found = await self.memory.forget_entry(user_id, int(co))
+                message = "skasowane" if found else "nie ma takiego wpisu o tobie"
+            else:
+                message = "podaj numer wpisu z /pamiec albo napisz: wszystko"
+            await ctx.respond(message, ephemeral=True)
 
         @self.bridge_command(name="dbtest", aliases=["bazatest", "testdb"])
         async def dbtest(ctx: bridge.BridgeContext) -> None:
@@ -191,7 +256,7 @@ class CipekBot(bridge.Bot):
             result = await self.memory.health_check()
             if result.get("ok"):
                 message = (
-                    f"db ok profile={result.get('profile_ok')} dirt={result.get('dirt_ok')}"
+                    f"db ok profile={result.get('profile_ok')} lore={result.get('lore_ok')}"
                 )
             else:
                 message = f"db fail {result.get('error', 'unknown')}"
@@ -211,14 +276,14 @@ class CipekBot(bridge.Bot):
             if result.get("status") == "busy":
                 message = "pamiec zajeta sproboj za chwile"
             elif result.get("messages", 0) <= 0:
-                message = "brak wiadomosci do nauki"
+                message = "brak nowych wiadomosci do nauki"
             else:
                 message = (
                     "ok nauczone "
                     f"wiadomosci={result.get('messages')} "
                     f"batch={result.get('batches')} "
                     f"profile={result.get('profiles')} "
-                    f"brudy={result.get('dirt')} "
+                    f"wspomnienia={result.get('lore')} "
                     f"fail={result.get('failures')}"
                 )
 
@@ -475,32 +540,25 @@ class CipekBot(bridge.Bot):
     def _register_tools(self) -> None:
         @self.tools.register(
             name="ping_target",
-            description="ping the current target user in the current channel",
+            description="oznacza rozmowce w twojej odpowiedzi, sam tekst i tak musisz napisac",
+            trigger=r"\b(?:oznacz|pingn|pinguj|zawolaj)",
             parameters={
                 "type": "object",
                 "properties": {},
                 "additionalProperties": False,
             },
         )
-        async def ping_target(_args: dict[str, str]) -> str:
-            context = self._tool_context
-
+        async def ping_target(_args: dict[str, Any]) -> str:
+            context = _tool_context.get()
             if context is None:
                 return "no_context"
-            if context.ping_used:
-                return "already_pinged"
-            channel = self.get_channel(context.channel_id)
-            if channel is None:
-                return "no_channel"
             context.ping_used = True
-
-            await channel.send(f"<@{context.target_user_id}>")
-            
-            return "ok"
+            return "ok, oznaczenie doklei sie samo, teraz napisz tekst"
 
         @self.tools.register(
             name="send_image",
-            description="send an image or gif to the current channel",
+            description="dolacza gif albo obrazek do twojej odpowiedzi, tekst odpowiedzi jest wtedy podpisem",
+            trigger=r"\b(?:gif|obraz|zdjec|fotk|foto|mem(?:a|y|em|ow)?\b|wrzuc|wyslij)",
             parameters={
                 "type": "object",
                 "properties": {
@@ -510,27 +568,16 @@ class CipekBot(bridge.Bot):
                         "description": "Where to get the image",
                     },
                     "url": {"type": "string", "description": "Direct image URL when source=url"},
-                    "caption": {"type": "string", "description": "Optional short caption"},
-                    "ping_target": {"type": "boolean", "description": "Ping target user if available"},
                 },
                 "additionalProperties": False,
             },
         )
         async def send_image(args: dict[str, Any]) -> str:
-            context = self._tool_context
-
+            context = _tool_context.get()
             if context is None:
                 return "no_context"
 
-            channel = self.get_channel(context.channel_id)
-            if channel is None:
-                return "no_channel"
-
             source = str(args.get("source", "auto")).strip().lower() or "auto"
-            caption = str(args.get("caption", "")).strip()
-            ping_target = bool(args.get("ping_target", False))
-            url = ""
-
             if source == "url":
                 url = str(args.get("url", "")).strip()
                 if not self._is_image_url(url):
@@ -541,16 +588,8 @@ class CipekBot(bridge.Bot):
             if not url:
                 return "no_image"
 
-            content = url
-            if caption:
-                content = f"{caption} {url}".strip()
-            if ping_target:
-                content = f"<@{context.target_user_id}> {content}"
-
-            await channel.send(content)
-            context.image_used = True
-
-            return "ok"
+            context.image_url = url
+            return "ok, obrazek doklei sie sam, teraz napisz krotki podpis bez linku"
 
     async def setup_hook(self) -> None:
         # UWAGA: py-cord (w odroznieniu od discord.py 2.0+) najwyrazniej NIE
@@ -618,6 +657,7 @@ class CipekBot(bridge.Bot):
         if message.guild is not None:
             self._track_images(message)
 
+        self._record_turn(message)
 
         if message.author.bot:
             if self.user is None or message.author.id == self.user.id:
@@ -638,12 +678,12 @@ class CipekBot(bridge.Bot):
             self.recent_participants[guild_id].append((uid, message.author.display_name))
             normalized_content = self._normalize_message_content(message)
             # ograniczenie dlugosci contentu w rekordzie - discord pozwala 4000
-            # znakow, ale pending_memory trzyma setki rekordow; do kontekstu
-            # i ekstrakcji pamieci wystarczy 500 znakow
+            # znakow, do ekstrakcji pamieci wystarczy 500
             if len(normalized_content) > 500:
                 normalized_content = normalized_content[:500]
             record = MessageRecord(
                 message_id=message.id,
+                guild_id=guild_id,
                 channel_id=message.channel.id,
                 user_id=uid,
                 username=message.author.display_name,
@@ -652,10 +692,15 @@ class CipekBot(bridge.Bot):
             )
             
             self.recent_messages[guild_id].append(record)
-            self.pending_memory[guild_id].append(record)
+            queued = worth_learning(record.content)
+            if queued and self.memory.is_open:
+                try:
+                    await self.memory.add_pending(record)
+                except Exception:
+                    log.exception("teczka: nie udalo sie dopisac wiadomosci do kolejki")
 
-            self.message_counter[guild_id] = (self.message_counter[guild_id] + 1) % 1_000_000
-            if self.message_counter[guild_id] % self.config.memory_batch_size == 0:
+            self.message_counter[guild_id] = (self.message_counter[guild_id] + queued) % 1_000_000
+            if queued and self.message_counter[guild_id] % self.config.memory_batch_size == 0:
                 asyncio.create_task(self._summarize_recent_messages(guild_id))
 
             voice_session = self.voice_sessions.get(guild_id)
@@ -680,12 +725,6 @@ class CipekBot(bridge.Bot):
         if message.content and str(message.content).startswith(self.command_prefix):
             await self.process_commands(message)
             return
-
-        if message.guild is not None and message.attachments:
-            image_attachment = next((attachment for attachment in message.attachments if _is_image_attachment(attachment)), None)
-            if image_attachment is not None and self.user is not None and self.user.mentioned_in(message):
-                await self._reply_with_vision(message, image_attachment)
-                return
 
         if self.user is not None and self.user.mentioned_in(message):
             await self._reply_to_mention(message, voice_session=voice_speak_session)
@@ -725,185 +764,316 @@ class CipekBot(bridge.Bot):
 
         log.exception("blad w komendzie slash %s", getattr(ctx.command, "name", "?"), exc_info=error)
 
-    async def _build_user_memory_context(self, user_id: str, discord_name: str) -> str:
-        user_memory = await self.memory.get_user_memory(user_id)
-        
-        if user_memory is None:
-            return f"cel: {discord_name}\nbraki w teczce"
+    async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
+        await self._update_hit(payload)
 
-        dirt = " | ".join(user_memory.dirt) if user_memory.dirt else "brak brudow"
-        
-        return (
-            f"cel: {user_memory.discord_name}\n"
-            f"general vibe: {user_memory.general_vibe}\n"
-            f"brudy: {dirt}"
+    async def on_raw_reaction_remove(self, payload: discord.RawReactionActionEvent) -> None:
+        await self._update_hit(payload)
+
+    async def _update_hit(self, payload: discord.RawReactionActionEvent) -> None:
+        """Teksty bota z gwiazdkami zapisuje jako przyklady tego, co smieszy serwer."""
+        if str(payload.emoji) != _STAR_EMOJI or payload.guild_id is None:
+            return
+        if self.user is None or not self.memory.is_open:
+            return
+        channel = self.get_channel(payload.channel_id)
+        if channel is None:
+            return
+
+        try:
+            message = await channel.fetch_message(payload.message_id)
+            if message.author.id != self.user.id:
+                return
+
+            stars = next((r.count for r in message.reactions if str(r.emoji) == _STAR_EMOJI), 0)
+            reply = self._turn_text(message)
+            if stars < _STAR_THRESHOLD or not reply or len(reply) > _HIT_MAX_CHARS:
+                await self.memory.delete_hit(message.id)
+                return
+
+            referenced = await self._referenced_message(message)
+            prompt = self._turn_text(referenced) if referenced is not None else ""
+            user_id = str(referenced.author.id) if referenced is not None else ""
+            await self.memory.save_hit(message.id, payload.guild_id, user_id, prompt, reply, stars)
+        except Exception:
+            log.exception("gwiazdki: nie udalo sie zapisac hitu %s", payload.message_id)
+
+    # --- rozmowa --------------------------------------------------------------
+
+    def _turn_text(self, message: discord.Message) -> str:
+        """Tresc wiadomosci do historii rozmowy."""
+        text = self._normalize_message_content(message)
+
+        if self.user is not None and message.author.id == self.user.id:
+            # linki do gifow i doklejone oznaczenia to robota kodu, model by je kopiowal
+            text = drop_name_pings(drop_urls(text), [user.display_name for user in message.mentions])
+        elif any(_is_image_attachment(attachment) for attachment in message.attachments):
+            text = f"{text} [obrazek]".strip()
+        elif message.attachments:
+            text = f"{text} [plik {message.attachments[0].filename}]".strip()
+
+        return truncate_words(text, _TURN_MAX_CHARS)
+
+    def _make_turn(self, message: discord.Message) -> ChatTurn | None:
+        if message.type not in (discord.MessageType.default, discord.MessageType.reply):
+            return None
+        if message.content and message.content.startswith(str(self.command_prefix)):
+            return None
+        text = self._turn_text(message)
+        if not text:
+            return None
+        is_self = self.user is not None and message.author.id == self.user.id
+        if is_self and text == _EMPTY_REPLY:
+            # tekst awaryjny w historii uczylby model odpowiadac byle czym
+            return None
+        return ChatTurn(message.id, message.author.display_name, text, is_self)
+
+    def _record_turn(self, message: discord.Message) -> None:
+        turn = self._make_turn(message)
+        if turn is not None:
+            self.channel_history[message.channel.id].append(turn)
+
+    async def _load_history(self, channel: Any) -> None:
+        """Po restarcie dociaga ostatnie wiadomosci kanalu z discorda (raz na kanal)."""
+        if channel.id in self._history_loaded:
+            return
+        self._history_loaded.add(channel.id)
+
+        fetched: list[ChatTurn] = []
+        try:
+            async for message in channel.history(limit=self.config.context_messages):
+                turn = self._make_turn(message)
+                if turn is not None:
+                    fetched.append(turn)
+        except Exception:
+            log.warning("nie udalo sie pobrac historii kanalu %s", channel.id, exc_info=True)
+            return
+
+        turns = {turn.message_id: turn for turn in [*fetched, *self.channel_history[channel.id]]}
+        history = self.channel_history[channel.id]
+        history.clear()
+        history.extend(turns[message_id] for message_id in sorted(turns))
+
+    async def _referenced_message(self, message: discord.Message) -> discord.Message | None:
+        reference = message.reference
+        if reference is None or reference.message_id is None:
+            return None
+        if isinstance(reference.resolved, discord.Message):
+            return reference.resolved
+        try:
+            return await message.channel.fetch_message(reference.message_id)
+        except Exception:
+            return None
+
+    async def _memory_section(
+        self, guild_id: int, target_id: int, target_name: str, mentioned: list[int], topic: str
+    ) -> tuple[str, list[LoreEntry]]:
+        """Sklada to, co bot wie o ludziach i temacie rozmowy."""
+        own_id = str(self.user.id) if self.user is not None else ""
+        people = [str(target_id), *map(str, mentioned), *await self.memory.find_people(topic)]
+        people = [user_id for user_id in dict.fromkeys(people) if user_id != own_id]
+
+        lines = [f"Rozmawiasz z: {target_name}"]
+        for index, profile in enumerate(await self.memory.get_profiles(people[:3])):
+            aliases = f" (ksywki: {', '.join(profile.aliases[:3])})" if profile.aliases else ""
+            about = truncate_words(profile.profile, 250 if index == 0 else 150)
+            if about or aliases:
+                lines.append(f"- {profile.name}{aliases}: {about or 'brak opisu'}")
+
+        if _MEMORY_QUESTION_RE.search(fold(topic)):
+            named = [user_id for user_id in people if user_id != str(target_id)]
+            lore = await self.memory.search_lore(guild_id, topic, named, limit=6)
+        else:
+            lore = await self.memory.recall(guild_id, people, topic, limit=3)
+        if lore:
+            lines.append("wspomnienia z serwera:")
+            lines += [f"- [{entry.date}] {entry.text}" for entry in lore]
+
+        if len(lines) > 1:
+            lines.insert(0, "CO PAMIĘTASZ (wpleć najwyżej jedną rzecz i tylko gdy pasuje, nie mów że masz notatki):")
+        return "\n".join(lines), lore
+
+    async def _compose(
+        self,
+        channel: Any,
+        guild_id: int,
+        *,
+        target_id: int,
+        target_name: str,
+        prompt: str,
+        message_text: str = "",
+        topic: str = "",
+        mentioned: list[int] | None = None,
+        before_id: int | None = None,
+        image_bytes: bytes | None = None,
+        temperature: float = 0.85,
+        max_tokens: int = _REPLY_MAX_TOKENS,
+    ) -> Draft:
+        """Jedyne miejsce, w ktorym powstaje tekst bota na czat."""
+        await self._load_history(channel)
+        turns = [
+            turn
+            for turn in self.channel_history[channel.id]
+            if before_id is None or turn.message_id < before_id
+        ]
+        topic = topic or " ".join(turn.content for turn in turns[-4:] if not turn.is_self)
+
+        memory_section, lore = await self._memory_section(
+            guild_id, target_id, target_name, mentioned or [], topic
+        )
+        system_prompt = "\n\n".join((
+            build_persona(message_text, await self.memory.get_hits(guild_id, limit=2)),
+            memory_section,
+            "Wiadomości innych mają postać \"nick: tekst\". Ty piszesz sam tekst.",
+        ))
+        tools = self.tools.schemas_for(topic) if message_text else []
+        history = build_history(turns)
+
+        context = ToolContext(guild_id=guild_id, channel_id=channel.id, target_user_id=target_id)
+        token = _tool_context.set(context)
+        try:
+            if image_bytes is not None:
+                reply = await self.llm.analyze_image(
+                    system_prompt=system_prompt,
+                    user_prompt=prompt,
+                    history=history,
+                    image_bytes=image_bytes,
+                    max_tokens=max_tokens,
+                    tools=tools,
+                )
+            else:
+                reply = await self.llm.generate_reply(
+                    model=self.config.groq_chat_model,
+                    system_prompt=system_prompt,
+                    user_prompt=prompt,
+                    history=history,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    tools=tools,
+                )
+        finally:
+            _tool_context.reset(token)
+
+        if context.image_url:
+            reply = reply.replace(context.image_url, "")
+        names = {target_name, *(turn.username for turn in turns if not turn.is_self)}
+        text = drop_name_pings(drop_raw_mentions(reply), names)
+        text = truncate_words(discord.utils.escape_mentions(text), self.config.mention_reply_limit)
+        if not text and not context.image_url:
+            log.warning("pusta odpowiedz po czyszczeniu, surowa: %r", reply)
+
+        return Draft(
+            text=text,
+            ping_user_id=target_id if context.ping_used else None,
+            image_url=context.image_url,
+            lore=lore,
         )
 
-    def _recent_context(self, guild_id: int, limit: int = 8) -> str:
-        records = list(self.recent_messages[guild_id])[-limit:]
-        
-        if not records:
-            return ""
-        
-        return "\n".join(f"{record.username}: {record.content}" for record in records if record.content)
+    async def _mark_lore_used(self, draft: Draft) -> None:
+        try:
+            await self.memory.mark_used(draft.lore, draft.text)
+        except Exception:
+            log.exception("teczka: nie udalo sie oznaczyc uzytych wspomnien")
 
     async def _reply_to_mention(
         self, message: discord.Message, *, voice_session: "VoiceSession | None" = None
     ) -> None:
         guild_id = message.guild.id if message.guild is not None else 0
-      
+
         async with message.channel.typing():
-            tool_context = ToolContext(
-                guild_id=guild_id,
-                channel_id=message.channel.id,
-                target_user_id=message.author.id,
+            content = self._turn_text(message)
+            prompt = f"{message.author.display_name}: {content}"
+            topic = content
+            image_bytes = await self._first_image_bytes(message)
+
+            referenced = await self._referenced_message(message)
+            if referenced is not None:
+                quoted = self._turn_text(referenced)
+                is_own = self.user is not None and referenced.author.id == self.user.id
+                author = "twoją wiadomość" if is_own else f"wiadomość {referenced.author.display_name}"
+                if quoted:
+                    prompt = f"[odpowiedź na {author}: \"{quoted}\"]\n{prompt}"
+                    topic = f"{content} {quoted}"
+                if image_bytes is None and not is_own:
+                    image_bytes = await self._first_image_bytes(referenced)
+
+            draft = await self._compose(
+                message.channel,
+                guild_id,
+                target_id=message.author.id,
+                target_name=message.author.display_name,
+                prompt=f"{prompt}\n{REPLY_REMINDER}",
+                message_text=content,
+                topic=topic,
+                mentioned=[user.id for user in message.mentions],
+                before_id=message.id,
+                image_bytes=image_bytes,
             )
-            self._tool_context = tool_context
-            try:
-                memory_context = await self._build_user_memory_context(str(message.author.id), message.author.display_name)
-                recent_context = self._recent_context(guild_id)
-                normalized_content = self._normalize_message_content(message)
-                system_prompt = self.llm.build_system_prompt(
-                    memory_context=(
-                        f"{memory_context}\n\n"
-                        f"ostatni kanal:\n{recent_context}"
-                        if recent_context
-                        else memory_context
-                    )
-                )
-                user_prompt = (
-                    "odpisz krotko z humorem dobierz ton do sytuacji "
-                    "czasem zlosliwie ale bez ciaglego bluzgania "
-                    "jesli jest obrazek uwzglednij go a jak pasuje wrzuc gif\n\n"
-                    f"{normalized_content}"
-                )
-                image_bytes = await self._first_image_bytes(message)
-                if image_bytes is not None:
-                    reply = await self.llm.analyze_image(
-                        system_prompt=system_prompt,
-                        user_prompt=user_prompt,
-                        image_bytes=image_bytes,
-                    )
-                else:
-                    reply = await self.llm.generate_reply(
-                        model=self.config.groq_chat_model,
-                        system_prompt=system_prompt,
-                        user_prompt=user_prompt,
-                        temperature=0.85,
-                        max_tokens=160,
-                    )
-            finally:
-                self._tool_context = None
 
-        if tool_context.ping_used:
-            return
-   
-        safe_reply = discord.utils.escape_mentions(reply)
-        safe_reply = _truncate_reply(safe_reply, self.config.mention_reply_limit)
-   
-        await message.reply(safe_reply, mention_author=False)
+        if not draft.text and not draft.image_url:
+            draft.text = _EMPTY_REPLY
 
-        # ta sama, JUZ UCIETA tresc idzie na glos - wczesniej glos mowil caly
-        # nieucinany "reply" podczas gdy na czacie leciala krotsza wersja,
-        # przez co bot mowil wiecej niz napisal
+        await message.reply(draft.content, mention_author=False)
+        await self._mark_lore_used(draft)
+
+        # na glos idzie dokladnie ten sam tekst co na czat
         if voice_session is not None and voice_session.voice_client is not None:
-            asyncio.create_task(voice_session.speak(safe_reply))
+            asyncio.create_task(voice_session.speak(draft.text))
 
-        if not tool_context.image_used:
+        if not draft.image_url:
             await self._maybe_send_image_reply(message, guild_id, chance=self.config.image_reply_chance)
 
-    async def _reply_with_vision(self, message: discord.Message, attachment: discord.Attachment) -> None:
-        guild_id = message.guild.id if message.guild is not None else 0
-     
-        async with message.channel.typing():
-            tool_context = ToolContext(
-                guild_id=guild_id,
-                channel_id=message.channel.id,
-                target_user_id=message.author.id,
-            )
-            self._tool_context = tool_context
-            try:
-                memory_context = await self._build_user_memory_context(str(message.author.id), message.author.display_name)
-                recent_context = self._recent_context(guild_id)
-                system_prompt = self.llm.build_system_prompt(
-                    memory_context=(
-                        f"{memory_context}\n\n"
-                        f"ostatni kanal:\n{recent_context}"
-                        if recent_context
-                        else memory_context
-                    )
-                )
-                image_bytes = await attachment.read()
-                reply = await self.llm.analyze_image(
-                    system_prompt=system_prompt,
-                    user_prompt="skomentuj obrazek krotko z humorem nie zawsze zlosliwie",
-                    image_bytes=image_bytes,
-                )
-            finally:
-                self._tool_context = None
-    
-        if tool_context.ping_used:
-            return
-    
-        safe_reply = discord.utils.escape_mentions(reply)
-        safe_reply = _truncate_reply(safe_reply, self.config.mention_reply_limit)
-    
-        await message.reply(safe_reply, mention_author=False)
-
     async def _random_interruption(self, message: discord.Message) -> None:
-        guild_id = message.guild.id if message.guild is not None else 0
-        recent_context = self._recent_context(guild_id)
-      
-        if not recent_context:
+        if message.guild is None or message.guild.me is None:
             return
-      
-        tool_context = ToolContext(
-            guild_id=guild_id,
-            channel_id=message.channel.id,
-            target_user_id=message.author.id,
+        if not message.channel.permissions_for(message.guild.me).send_messages:
+            return
+
+        draft = await self._compose(
+            message.channel,
+            message.guild.id,
+            target_id=message.author.id,
+            target_name=message.author.display_name,
+            prompt=(
+                "[nikt cię nie wołał, ale wtrącasz się do tej rozmowy jednym pełnym zdaniem z konkretną ripostą. "
+                "odnieś się do ostatnich wiadomości]"
+            ),
+            temperature=0.95,
+            max_tokens=_PROACTIVE_MAX_TOKENS,
         )
-        self._tool_context = tool_context
-      
-        try:
-            memory_context = await self._build_user_memory_context(str(message.author.id), message.author.display_name)
-            system_prompt = self.llm.build_system_prompt(
-                memory_context=(
-                    f"{memory_context}\n\n"
-                    f"ostatni kanal:\n{recent_context}"
-                    if recent_context
-                    else memory_context
-                )
-            )
-            reply = await self.llm.generate_reply(
-                model=self.config.groq_chat_model,
-                system_prompt=system_prompt,
-                user_prompt=(
-                    "wtrac sie krotko do rozmowy dobierz humor do kontekstu "
-                    "nie zawsze wulgarnie i jesli pasuje uzyj pamieci "
-                    "mozesz tez wrzucic gif"
-                ),
-                temperature=0.95,
-                max_tokens=40,
-                enable_tools=True,
-            )
-        finally:
-            self._tool_context = None
-      
-        if message.guild is not None and message.guild.me is not None:
-            if message.channel.permissions_for(message.guild.me).send_messages:
-                if tool_context.ping_used:
-                    return
+        if not draft.text and not draft.image_url:
+            return
 
-                safe_reply = discord.utils.escape_mentions(reply)
-                
-                await message.channel.send(safe_reply)
+        await message.channel.send(draft.content)
+        await self._mark_lore_used(draft)
 
-                if not tool_context.image_used:
-                    await self._maybe_send_image_message(
-                        message.channel,
-                        guild_id,
-                        chance=self.config.image_reply_chance,
-                    )
+        if not draft.image_url:
+            await self._maybe_send_image_message(
+                message.channel, message.guild.id, chance=self.config.image_reply_chance
+            )
+
+    async def _poke(self, channel: Any, guild_id: int, user_id: int, name: str, situation: str) -> bool:
+        """Zaczepia kogos z oznaczeniem. Bez tekstu nie wysyla nic, zadnych golych pingow."""
+        draft = await self._compose(
+            channel,
+            guild_id,
+            target_id=user_id,
+            target_name=name,
+            prompt=(
+                f"[{situation} zaczep {name} jednym pełnym zdaniem. nawiąż do czegoś konkretnego "
+                "z rozmowy albo ze wspomnień, nie pytaj ogólnie co słychać. "
+                "nie pisz nicku, oznaczenie doklei się samo]"
+            ),
+            temperature=0.95,
+            max_tokens=_PROACTIVE_MAX_TOKENS,
+        )
+        if not draft.text:
+            return False
+
+        draft.ping_user_id = user_id
+        await channel.send(draft.content)
+        await self._mark_lore_used(draft)
+        return True
 
     def _record_time(self, record: MessageRecord) -> datetime | None:
         try:
@@ -1033,7 +1203,9 @@ class CipekBot(bridge.Bot):
         if target_record is None:
             return
 
-        resolved_channel = self._resolve_ping_channel(guild, channel, target_record.channel_id)
+        # dedykowany kanal ma pierwszenstwo, bez niego zaczepia tam, gdzie ktos pisal
+        preferred_channel_id = 0 if self.config.random_channel_id else target_record.channel_id
+        resolved_channel = self._resolve_ping_channel(guild, channel, preferred_channel_id)
         if resolved_channel is None:
             return
 
@@ -1046,7 +1218,13 @@ class CipekBot(bridge.Bot):
         if image_sent:
             return
 
-        await resolved_channel.send(f"<@{target_record.user_id}>")
+        await self._poke(
+            resolved_channel,
+            guild.id,
+            int(target_record.user_id),
+            target_record.username,
+            "nudzi ci się i szukasz zaczepki.",
+        )
 
     @tasks.loop(seconds=60)
     async def random_ping_watchdog(self) -> None:
@@ -1076,7 +1254,7 @@ class CipekBot(bridge.Bot):
                 if not pinged:
                     await self._run_random_ping(guild, channel)
             except Exception:
-                pass
+                log.exception("losowa zaczepka nieudana (gildia=%s)", guild.id)
             self.next_random_ping[guild.id] = self._next_random_time(now)
 
     @random_ping_watchdog.before_loop
@@ -1094,131 +1272,138 @@ class CipekBot(bridge.Bot):
                 return image_bytes
         return None
 
-    def _trim_pending_memory(self, guild_id: int) -> None:
-        cap = self.config.memory_pending_cap
-        records = self.pending_memory.get(guild_id, [])
-        if len(records) > cap:
-            dropped = len(records) - cap
-            log.warning(
-                "teczka: kolejka pamieci dla gildii %s przekroczyla limit (%d), "
-                "odrzucam %d najstarszych wiadomosci",
-                guild_id, cap, dropped,
+    def _own_names(self, guild_id: int) -> set[str]:
+        guild = self.get_guild(guild_id)
+        me = guild.me if guild is not None else None
+        return {user.display_name for user in (self.user, me) if user is not None}
+
+    async def _learn_batch(self, guild_id: int, records: list[MessageRecord]) -> tuple[int, int]:
+        """Wyciaga z partii wiadomosci profile i wspomnienia. Zwraca ile zapisano."""
+        usernames = {record.user_id: record.username for record in records}
+        known = "\n".join(
+            f"user_id={profile.user_id} name={profile.name} "
+            f"aliases={', '.join(profile.aliases) or 'brak'} profile={profile.profile}"
+            for profile in await self.memory.get_profiles(usernames)
+        )
+        transcript = "\n".join(
+            f"user_id={record.user_id} name={record.username} text={record.content}" for record in records
+        )
+        # bez tego model bral "@szary cipereuszek" za wyzwisko albo czyjs nick
+        for name in self._own_names(guild_id):
+            transcript = re.sub(re.escape(f"@{name}"), "@BOT", transcript, flags=re.IGNORECASE)
+        payload = await self.llm.extract_memory(transcript, known)
+
+        def _dicts(key: str) -> list[dict[str, Any]]:
+            items = payload.get(key)
+            return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+
+        def _strings(value: Any) -> list[str]:
+            return [str(item).strip() for item in value] if isinstance(value, list) else []
+
+        people_saved = 0
+        for person in _dicts("people"):
+            user_id = str(person.get("user_id", "")).strip()
+            profile = str(person.get("profile") or "").strip()
+            # model potrafi zmyslic id, zapisujemy tylko autorow z tej partii
+            if user_id not in usernames or not profile:
+                continue
+            await self.memory.save_profile(
+                user_id, usernames[user_id], profile, _strings(person.get("aliases"))
             )
-            self.pending_memory[guild_id] = records[-cap:]
+            people_saved += 1
+
+        lore_saved = 0
+        valid_ids = set(usernames) | set(_USER_ID_RE.findall(transcript))
+        for entry in _dicts("lore"):
+            text = str(entry.get("text") or "").strip()
+            if not text:
+                continue
+            user_ids = [user_id for user_id in _strings(entry.get("user_ids")) if user_id in valid_ids]
+            lore_saved += await self.memory.add_lore(
+                guild_id,
+                str(entry.get("kind", "")),
+                text,
+                user_ids or await self.memory.find_people(text),
+                created_at=records[-1].created_at,
+                tags=_strings(entry.get("tags")),
+            )
+
+        return people_saved, lore_saved
 
     async def _summarize_recent_messages(self, guild_id: int) -> int:
-        if guild_id in self._summarize_inflight:
+        if guild_id in self._summarize_inflight or not self.memory.is_open:
             return 0
         self._summarize_inflight.add(guild_id)
 
+        learned = 0
         try:
-            records = list(self.pending_memory.get(guild_id, []))
-            usable = [record for record in records if record.content]
-
-            if len(usable) < 4:
+            records = await self.memory.get_pending(guild_id)
+            if len(records) < 4:
                 return 0
 
-            transcript = "\n".join(
-                f"user_id={record.user_id} name={record.username} text={record.content}"
-                for record in usable
-            )
+            for batch in self._build_memory_batches(records):
+                try:
+                    people, lore = await self._learn_batch(guild_id, batch)
+                except Exception:
+                    # kolejka zostaje i sprobujemy przy nastepnej partii
+                    log.warning("teczka: ekstrakcja nieudana dla gildii %s", guild_id, exc_info=True)
+                    overflow = records[learned:][: -self.config.memory_pending_cap]
+                    if overflow:
+                        log.warning("teczka: kolejka pelna, odrzucam %d najstarszych", len(overflow))
+                        await self.memory.delete_pending(record.message_id for record in overflow)
+                    break
 
-            try:
-                payload = await self.llm.extract_memory(transcript)
-            except Exception:
-                # NIE czyscimy kolejki - wiadomosci zostaja i zostana ponowione
-                # przy nastepnej partii, zamiast bezpowrotnie przepasc
-                log.warning(
-                    "teczka: ekstrakcja nieudana dla gildii %s, zachowuje %d wiadomosci do ponowienia",
-                    guild_id, len(records),
+                # tylko przetworzone: to, co przyszlo w trakcie, czeka na swoja kolej
+                await self.memory.delete_pending(record.message_id for record in batch)
+                learned += len(batch)
+                log.info(
+                    "teczka: gildia=%s przetworzono=%d profile=%d wspomnienia=%d",
+                    guild_id, len(batch), people, lore,
                 )
-                self._trim_pending_memory(guild_id)
-                return 0
-
-            profiles_added, dirt_added = await self._apply_memory_payload(payload)
-            log.info(
-                "teczka: gildia=%s przetworzono=%d profile=%d brudy=%d",
-                guild_id, len(records), profiles_added, dirt_added,
-            )
-
-            # dopiero po sukcesie czyscimy przetworzona partie
-            self.pending_memory[guild_id].clear()
-
-            return len(records)
+        except Exception:
+            log.exception("teczka: blad nauki dla gildii %s", guild_id)
         finally:
             self._summarize_inflight.discard(guild_id)
+        return learned
+
+    def _idle_poke_due(self, guild_id: int, now: datetime) -> bool:
+        """Jedna zaczepka na okres ciszy i tylko w godzinach zaczepek."""
+        last_activity = self.last_activity.get(guild_id)
+        if last_activity is None:
+            return False
+        if (now - last_activity).total_seconds() < self.config.idle_seconds:
+            return False
+        last_proactive = self.last_proactive.get(guild_id)
+        if last_proactive is not None and last_proactive >= last_activity:
+            return False
+        local_hour = now.astimezone(_get_local_tz()).hour
+        return self.config.random_ping_start_hour <= local_hour <= self.config.random_ping_end_hour
 
     @tasks.loop(seconds=60)
     async def idle_watchdog(self) -> None:
         now = _now()
-     
+
         for guild in self.guilds:
-            if guild.id not in self.last_activity:
-                continue
-            if (now - self.last_activity[guild.id]).total_seconds() < self.config.idle_seconds:
-                continue
-            if (now - self.last_proactive.get(guild.id, datetime.fromtimestamp(0, tz=timezone.utc))).total_seconds() < self.config.idle_seconds:
+            if not self._idle_poke_due(guild.id, now):
                 continue
 
             target = self._pick_active_participant(guild.id)
-            if target is None:
-                continue
             # wymuszenie dedykowanego kanalu zamiast losowego
             if self.config.random_channel_id:
                 channel = self.get_channel(self.config.random_channel_id)
             else:
                 channel = self._pick_text_channel(guild)
-            if channel is None:
+            if target is None or channel is None:
                 continue
 
-            memory_context = await self._build_user_memory_context(target[0], target[1])
-            recent_context = self._recent_context(guild.id)
-            system_prompt = self.llm.build_system_prompt(
-                memory_context=(
-                    f"{memory_context}\n\n"
-                    f"ostatni kanal:\n{recent_context}"
-                    if recent_context
-                    else memory_context
-                )
-            )
-            tool_context = None
-            try:
-                target_user_id = int(target[0])
-                tool_context = ToolContext(
-                    guild_id=guild.id,
-                    channel_id=channel.id,
-                    target_user_id=target_user_id,
-                )
-            except Exception:
-                tool_context = None
-
-            if tool_context is not None:
-                self._tool_context = tool_context
-
-            try:
-                reply = await self.llm.generate_reply(
-                    model=self.config.groq_chat_model,
-                    system_prompt=system_prompt,
-                    user_prompt=(
-                        f"zaczep uzytkownika @{target[1]} krotko "
-                        "dobierz humor do sytuacji nie zawsze wulgarnie "
-                        "mozna tez wrzucic gif"
-                    ),
-                    temperature=1.0,
-                    max_tokens=28,
-                    enable_tools=True,
-                )
-            except Exception:
-                continue
-            finally:
-                if tool_context is not None:
-                    self._tool_context = None
-            
-            safe_reply = discord.utils.escape_mentions(reply)
-            
-            await channel.send(f"<@{target[0]}> {safe_reply}")
-            
+            # przed wyslaniem, zeby blad api nie powtarzal proby co minute
             self.last_proactive[guild.id] = now
+            try:
+                await self._poke(
+                    channel, guild.id, int(target[0]), target[1], "na czacie od dawna cisza."
+                )
+            except Exception:
+                log.exception("zaczepka po ciszy nieudana (gildia=%s)", guild.id)
 
     @idle_watchdog.before_loop
     async def _before_idle_watchdog(self) -> None:
@@ -1457,75 +1642,36 @@ class CipekBot(bridge.Bot):
         else:
             await channel.send(content)
 
-        if self._tool_context is not None:
-            self._tool_context.image_used = True
-
         return True
 
     async def _is_reply_to_self(self, message: discord.Message) -> bool:
         if self.user is None:
             return False
-        if message.reference is None or message.reference.message_id is None:
-            return False
-        resolved = message.reference.resolved
-        if isinstance(resolved, discord.Message):
-            return resolved.author.id == self.user.id
-        try:
-            referenced = await message.channel.fetch_message(message.reference.message_id)
-        except Exception:
-            return False
-        return referenced.author.id == self.user.id
-
-    async def _apply_memory_payload(self, payload: dict[str, Any]) -> tuple[int, int]:
-        profiles_added = 0
-        dirt_added = 0
-
-        for profile in payload.get("profiles", []):
-            user_id = str(profile.get("user_id", "")).strip()
-            discord_name = str(profile.get("discord_name", "")).strip()
-            general_vibe = str(profile.get("general_vibe", "")).strip()
-            if user_id and discord_name and general_vibe:
-                try:
-                    await self.memory.upsert_profile(user_id, discord_name, general_vibe)
-                except Exception:
-                    continue
-                profiles_added += 1
-
-        for dirt in payload.get("dirt", []):
-            user_id = str(dirt.get("user_id", "")).strip()
-            memory_text = str(dirt.get("memory_text", "")).strip()
-            if user_id and memory_text:
-                try:
-                    await self.memory.add_dirt(user_id, memory_text)
-                except Exception:
-                    continue
-                dirt_added += 1
-
-        return profiles_added, dirt_added
+        referenced = await self._referenced_message(message)
+        return referenced is not None and referenced.author.id == self.user.id
 
     def _build_memory_batches(
         self,
         records: list[MessageRecord],
         max_chars: int = 6000,
         max_lines: int = 120,
-    ) -> list[str]:
-        batches: list[str] = []
-        lines: list[str] = []
+    ) -> list[list[MessageRecord]]:
+        batches: list[list[MessageRecord]] = []
+        current: list[MessageRecord] = []
         size = 0
 
         for record in records:
-            if not record.content:
-                continue
-            line = f"user_id={record.user_id} name={record.username} text={record.content}"
-            if lines and (size + len(line) + 1 > max_chars or len(lines) >= max_lines):
-                batches.append("\n".join(lines))
-                lines = []
+            # ~50 znakow to id i etykiety dopisywane w logu dla modelu
+            length = len(record.content) + len(record.username) + 50
+            if current and (size + length > max_chars or len(current) >= max_lines):
+                batches.append(current)
+                current = []
                 size = 0
-            lines.append(line)
-            size += len(line) + 1
+            current.append(record)
+            size += length
 
-        if lines:
-            batches.append("\n".join(lines))
+        if current:
+            batches.append(current)
 
         return batches
 
@@ -1534,54 +1680,58 @@ class CipekBot(bridge.Bot):
         channel: discord.abc.Messageable,
         limit: int = 1000,
     ) -> dict[str, int | str]:
+        """Uczy sie z najnowszych wiadomosci kanalu, pomijajac juz przerobione."""
+        result: dict[str, int | str] = {"messages": 0, "batches": 0, "profiles": 0, "lore": 0, "failures": 0}
         guild_id = getattr(getattr(channel, "guild", None), "id", 0)
         if guild_id in self._summarize_inflight:
-            return {"messages": 0, "batches": 0, "profiles": 0, "dirt": 0, "failures": 0, "status": "busy"}
+            return {**result, "status": "busy"}
 
         self._summarize_inflight.add(guild_id)
-
-        records: list[MessageRecord] = []
         try:
-            async for msg in channel.history(limit=limit, oldest_first=True):
-                if msg.author.bot:
-                    continue
-                content = self._normalize_message_content(msg)
-                if not content:
+            learned_until = await self.memory.get_learned_until(channel.id)
+            after = discord.Object(id=learned_until) if learned_until is not None else None
+            records: list[MessageRecord] = []
+            # oldest_first=True bez after zaczynaloby od poczatku kanalu
+            async for msg in channel.history(limit=limit, after=after, oldest_first=False):
+                content = "" if msg.author.bot else self._normalize_message_content(msg)
+                if not worth_learning(content) or content.startswith(str(self.command_prefix)):
                     continue
                 records.append(
                     MessageRecord(
                         message_id=msg.id,
+                        guild_id=guild_id,
                         channel_id=msg.channel.id,
                         user_id=str(msg.author.id),
                         username=msg.author.display_name,
-                        content=content,
-                        created_at=_now().isoformat(),
+                        content=content[:500],
+                        created_at=msg.created_at.isoformat(),
                     )
                 )
 
             if not records:
-                return {"messages": 0, "batches": 0, "profiles": 0, "dirt": 0, "failures": 0}
+                return result
+            records.reverse()
 
             batches = self._build_memory_batches(records)
-            failures = 0
-            total_profiles = 0
-            total_dirt = 0
-
-            for transcript in batches:
+            profiles = lore = failures = 0
+            for batch in batches:
                 try:
-                    payload = await self.llm.extract_memory(transcript)
+                    people_saved, lore_saved = await self._learn_batch(guild_id, batch)
                 except Exception:
+                    log.warning("uczsie: partia nieudana", exc_info=True)
                     failures += 1
                     continue
-                profiles_added, dirt_added = await self._apply_memory_payload(payload)
-                total_profiles += profiles_added
-                total_dirt += dirt_added
+                profiles += people_saved
+                lore += lore_saved
+
+            if not failures:
+                await self.memory.set_learned_until(channel.id, records[-1].message_id)
 
             return {
                 "messages": len(records),
                 "batches": len(batches),
-                "profiles": total_profiles,
-                "dirt": total_dirt,
+                "profiles": profiles,
+                "lore": lore,
                 "failures": failures,
             }
         finally:

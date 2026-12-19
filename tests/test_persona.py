@@ -7,6 +7,7 @@ from cipereusz_premium.persona import (
     BASE_PERSONA_DAY,
     NIGHT_PERSONA,
     TIMEZONE,
+    build_persona,
     get_active_persona,
 )
 
@@ -23,8 +24,9 @@ class TestGetActivePersona(unittest.TestCase):
             (23, 30, NIGHT_PERSONA),
             (0, 0, NIGHT_PERSONA),
             (3, 0, NIGHT_PERSONA),
-            (10, 59, NIGHT_PERSONA),
-            (11, 0, BASE_PERSONA_DAY),
+            (5, 59, NIGHT_PERSONA),
+            (6, 0, BASE_PERSONA_DAY),
+            (10, 59, BASE_PERSONA_DAY),
             (15, 0, BASE_PERSONA_DAY),
         ]
 
@@ -46,6 +48,27 @@ class TestGetActivePersona(unittest.TestCase):
             [record.getMessage() for record in captured.records],
             ["persona: day", "persona: night", "persona: day"],
         )
+
+
+class TestBuildPersona(unittest.TestCase):
+    day = datetime(2026, 12, 10, 15, 0, tzinfo=ZoneInfo(TIMEZONE))
+    night = datetime(2026, 12, 10, 23, 0, tzinfo=ZoneInfo(TIMEZONE))
+
+    def test_topics_appear_only_when_message_is_about_them(self) -> None:
+        self.assertIn("szlifierkę", build_persona("oddawaj kasę", now=self.day))
+        self.assertIn("korki", build_persona("zaraz dostaniesz bana", now=self.day))
+        for text in ("co tam mordo", "zjadłem banana", "byłem w banku", ""):
+            with self.subTest(text=text):
+                self.assertNotIn("TWÓJ KONIK", build_persona(text, now=self.day))
+
+    def test_night_always_has_limits_and_backs_off(self) -> None:
+        self.assertIn("niepełnoletnich", build_persona("siema", now=self.night))
+        self.assertIn("ktoś ma dość", build_persona("przestań już", now=self.night))
+
+    def test_starred_replies_come_first(self) -> None:
+        prompt = build_persona("siema", hits=[("pytanie", "hit z gwiazdką")], now=self.day)
+        self.assertIn("pytanie -> hit z gwiazdką", prompt)
+        self.assertIn("czwartek, 2026-12-10 15:00", prompt)
 
 
 if __name__ == "__main__":

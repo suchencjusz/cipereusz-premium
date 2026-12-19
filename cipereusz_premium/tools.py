@@ -5,16 +5,15 @@ import html
 import inspect
 import json
 import logging
-import os
 import re
 import time
 import urllib.error
 import urllib.request
 import urllib.parse
 from html.parser import HTMLParser
-from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
-from zoneinfo import ZoneInfo
+
+from .text import fold
 
 log = logging.getLogger(__name__)
 
@@ -82,44 +81,39 @@ def _limit_rows(rows: list[list[str]], limit: int) -> list[list[str]]:
     return rows[: max(1, limit)]
 
 
-def _get_local_tz() -> ZoneInfo:
-    name = os.getenv("TZ", "Europe/Warsaw")
-    try:
-        return ZoneInfo(name)
-    except Exception:
-        return ZoneInfo("UTC")
-
-
 class ToolRegistry:
     def __init__(self) -> None:
         self._tools: dict[str, ToolCallable] = {}
-        self._schemas: list[dict[str, Any]] = []
+        self._schemas: list[tuple[str, dict[str, Any]]] = []
 
-    def register(self, name: str, description: str, parameters: dict[str, Any] | None = None):
+    def register(
+        self, name: str, description: str, parameters: dict[str, Any] | None = None, *, trigger: str
+    ):
+        """trigger: regex na tekst po fold(), ktory decyduje, czy w ogole pokazac narzedzie modelowi."""
         def decorator(func: ToolCallable) -> ToolCallable:
             self._tools[name] = func
-            self._schemas.append(
-                {
-                    "type": "function",
-                    "function": {
-                        "name": name,
-                        "description": description,
-                        "parameters": parameters
-                        or {
-                            "type": "object",
-                            "properties": {},
-                            "additionalProperties": False,
-                        },
+            schema = {
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "description": description,
+                    "parameters": parameters
+                    or {
+                        "type": "object",
+                        "properties": {},
+                        "additionalProperties": False,
                     },
-                }
-            )
+                },
+            }
+            self._schemas.append((trigger, schema))
             return func
 
         return decorator
 
-    @property
-    def schemas(self) -> list[dict[str, Any]]:
-        return list(self._schemas)
+    def schemas_for(self, text: str) -> list[dict[str, Any]]:
+        """Narzedzia pasujace do wiadomosci. Kazdy opis kosztuje ok. 100-200 tokenow."""
+        folded = fold(text)
+        return [schema for trigger, schema in self._schemas if re.search(trigger, folded)]
 
     async def call(self, name: str, arguments: dict[str, Any]) -> str:
         handler = self._tools.get(name)
@@ -150,40 +144,16 @@ def create_default_tools() -> ToolRegistry:
     registry = ToolRegistry()
 
     @registry.register(
-        name="get_time",
-        description="return current local time (uses TZ env) in iso format",
-    )
-    def get_time(_: dict[str, Any]) -> str:
-        tz = _get_local_tz()
-        now = datetime.now(tz)
-        tz_name = getattr(tz, "key", "") or "local"
-
-        return f"{now.isoformat()} {tz_name}"
-
-    @registry.register(
-        name="get_time_local",
-        description="return current local time in iso format",
-    )
-    def get_time_local(_: dict[str, Any]) -> str:
-        tz = _get_local_tz()
-        now = datetime.now(tz)
-        tz_name = getattr(tz, "key", "") or "local"
-        
-        return f"{now.isoformat()} {tz_name}"
-
-    @registry.register(
         name="search_web",
-        description="search the web using DuckDuckGo and return a few top results",
+        description="szuka w internecie: fakty, newsy, ceny, wyniki",
+        trigger=(
+            r"\b(?:kto|co to|kiedy|gdzie|ile|jak[ia]\w*|ktor\w+|dlaczego|czemu|sprawdz\w*|wyszuk\w*|poszuk\w*"
+            r"|znajdz|news\w*|wiadomosci|cieka\w*|wynik\w*|cen[aey]|koszt\w*|premier\w*|polec\w*|google)\b"
+        ),
         parameters={
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "Search query"},
-                "max_results": {
-                    "type": "integer",
-                    "description": "How many results (1-5)",
-                    "minimum": 1,
-                    "maximum": 5,
-                },
+                "query": {"type": "string"},
             },
             "required": ["query"],
             "additionalProperties": False,
@@ -237,20 +207,12 @@ def create_default_tools() -> ToolRegistry:
 
     @registry.register(
         name="wikipedia_lookup",
-        description=(
-            "pobiera krotkie, rzetelne streszczenie hasla z Wikipedii (kim/czym jest X, definicje, "
-            "biografie, pojecia). UZYJ TEGO zamiast zgadywac gdy ktos pyta kim/czym jest ktos/cos, "
-            "a search_web daje za malo konkretow"
-        ),
+        description="streszczenie hasla z Wikipedii: kim albo czym jest X",
+        trigger=r"\b(?:kim (?:jest|byl)|czym (?:jest|sa)|co to|kto to|definicj\w*|wikiped\w*|co znaczy)\b",
         parameters={
             "type": "object",
             "properties": {
-                "topic": {"type": "string", "description": "haslo/temat do wyszukania, np. 'Kraków' albo 'fotosynteza'"},
-                "lang": {
-                    "type": "string",
-                    "description": "kod jezyka wikipedii, domyslnie pl",
-                    "enum": ["pl", "en"],
-                },
+                "topic": {"type": "string"},
             },
             "required": ["topic"],
             "additionalProperties": False,
@@ -295,12 +257,12 @@ def create_default_tools() -> ToolRegistry:
 
     @registry.register(
         name="get_weather",
-        description="get current weather via wttr.in",
+        description="aktualna pogoda",
+        trigger=r"\b(?:pogod|deszcz|pada|snieg|temperatur|stopni|ciepl|zimno|mroz|burz|wieje)",
         parameters={
             "type": "object",
             "properties": {
-                "location": {"type": "string", "description": "City or place name"},
-                "format": {"type": "string", "description": "wttr.in format, default 3"},
+                "location": {"type": "string", "description": "miasto, domyslnie Katowice"},
             },
             "additionalProperties": False,
         },
@@ -322,13 +284,14 @@ def create_default_tools() -> ToolRegistry:
 
     @registry.register(
         name="sprawdz_krypto",
-        description="pobiera aktualna cene krypto z publicznego api coingecko",
+        description="aktualna cena kryptowaluty",
+        trigger=r"\b(?:krypto|bitcoin|btc|ethereum|eth\b|doge|solan|coin)",
         parameters={
             "type": "object",
             "properties": {
                 "coin_id": {
                     "type": "string",
-                    "description": "pelna nazwa np bitcoin ethereum dogecoin",
+                    "description": "pelna nazwa, np. bitcoin",
                 }
             },
             "additionalProperties": False,
@@ -367,25 +330,17 @@ def create_default_tools() -> ToolRegistry:
 
     @registry.register(
         name="bilard_stats",
-        description=(
-            "UŻYJ TEGO ZAWSZE gdy ktoś pyta o bilard, statystyki, kranus pro, Akademik Babilon, "
-            "lub pyta kto jest królem / najlepszym graczem. Narzędzie pobiera dane z bazy."
-        ),
+        description="statystyki bilarda kranus pro",
+        trigger=r"\b(?:bilard|ranking|mecz|krol)",
         parameters={
             "type": "object",
             "properties": {
                 "scope": {
                     "type": "string",
                     "enum": ["today", "matches", "ranking", "players", "player"],
-                    "description": "Co pobrać. Wybierz 'ranking' gdy pytają o króla bilarda, 'today' dla dzisiejszych gier, 'player' dla konkretnej osoby.",
+                    "description": "ranking: kto jest krolem, today: dzisiejsze mecze, player: jedna osoba",
                 },
-                "limit": {
-                    "type": ["integer", "string"],
-                    "description": "Maksymalna liczba wyników (np. 5)",
-                    "minimum": 1,
-                    "maximum": 50,
-                },
-                "player": {"type": "string", "description": "Nick gracza (wymagane tylko gdy scope to 'player')"},
+                "player": {"type": "string", "description": "nick, tylko dla scope=player"},
             },
             "required": ["scope"],
             "additionalProperties": False,
@@ -467,21 +422,12 @@ def create_default_tools() -> ToolRegistry:
 
     @registry.register(
         name="filmweb_ostatnie_filmy",
-        description=(
-            "UZYJ TEGO gdy ktos poda swoj nick/login z filmweb.pl (portal o filmach) albo pyta co "
-            "ostatnio ogladal/ocenial - dzieki temu mozesz go wyzwac za ocene albo gust filmowy. "
-            "Zwraca liste ostatnio ocenionych filmow z ocenami z 10."
-        ),
+        description="ostatnio ocenione filmy uzytkownika filmwebu, do wysmiania jego gustu",
+        trigger=r"\bfilmweb",
         parameters={
             "type": "object",
             "properties": {
-                "username": {"type": "string", "description": "login/nick uzytkownika na filmweb.pl"},
-                "limit": {
-                    "type": "integer",
-                    "description": "ile ostatnich pozycji pokazac (1-10, domyslnie 5)",
-                    "minimum": 1,
-                    "maximum": 10,
-                },
+                "username": {"type": "string", "description": "login na filmwebie"},
             },
             "required": ["username"],
             "additionalProperties": False,

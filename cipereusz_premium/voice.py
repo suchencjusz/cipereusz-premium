@@ -16,6 +16,8 @@ try:
 except ImportError:  # pragma: no cover - biblioteka jest opcjonalna
     edge_tts = None  # type: ignore[assignment]
 
+from .text import speech_text
+
 if TYPE_CHECKING:
     from .bot import CipekBot
 
@@ -116,6 +118,7 @@ class VoiceSession:
     # glosowym) - wola ponizsze speak() z DOKLADNIE tym samym tekstem.
 
     async def speak(self, text: str) -> bool:
+        text = speech_text(text)
         if not text:
             return False
         return await self._speak(text)

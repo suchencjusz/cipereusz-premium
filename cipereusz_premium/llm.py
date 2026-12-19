@@ -3,34 +3,18 @@ from __future__ import annotations
 import base64
 import json
 import logging
-import re
-import string
 import time
 from dataclasses import dataclass
 from typing import Any
 
-from groq import AsyncGroq
+import openai
+from groq import AsyncGroq, RateLimitError
 
-from .persona import MEMORY_EXTRACTION_PERSONA, REPORT_PERSONA, get_active_persona
+from .persona import MEMORY_EXTRACTION_PERSONA, REPORT_PERSONA
+from .text import clean_reply, strip_think
 from .tools import ToolRegistry
 
 log = logging.getLogger(__name__)
-
-
-def _strip_think(text: str) -> str:
-    """Usuwa bloki <think>...</think> z odpowiedzi modeli typu Qwen 3
-    ktore domyslnie wrzucaja swoj 'reasoning' w takich tagach."""
-    return re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
-
-
-def _clean_text(text: str) -> str:
-    text = _strip_think(text)
-    text = text.lower().replace("_", " ")
-    text = re.sub(r"[^\w\s<>@!/:.?&=%#+-]", "", text, flags=re.UNICODE)
-    text = text.replace("_", " ")
-    text = re.sub(r"\s+", " ", text).strip()
-
-    return text[:500]
 
 
 def _extract_json(text: str) -> dict[str, Any]:
@@ -48,10 +32,85 @@ def _extract_json(text: str) -> dict[str, Any]:
     return json.loads(candidate)
 
 
-@dataclass(slots=True)
-class MemoryBatch:
-    transcript: str
-    participants: list[tuple[str, str]]
+_TOOLS_HINT = "Masz narzędzia. Użyj ich zamiast zgadywać fakty, a wynik podaj jak własną wiedzę, bez źródeł. Nigdy nie wspominaj, że masz narzędzia."
+
+
+OPENROUTER_URL = "https://openrouter.ai/api/v1"
+# darmowe modele bywaja zapchane, wtedy szybciej odpowie groq
+_OPENROUTER_TIMEOUT = 25.0
+
+
+class EmptyResponseError(Exception):
+    """OpenRouter potrafi zwrocic blad albo pustke ze statusem 200."""
+
+
+def openrouter_client(api_key: str) -> openai.AsyncOpenAI:
+    return openai.AsyncOpenAI(
+        api_key=api_key, base_url=OPENROUTER_URL, timeout=_OPENROUTER_TIMEOUT, max_retries=0
+    )
+
+
+def check_response(response: Any) -> None:
+    choices = getattr(response, "choices", None)
+    if not choices:
+        raise EmptyResponseError(str(getattr(response, "error", None) or "brak choices"))
+    message = choices[0].message
+    if not (message.content or "").strip() and not getattr(message, "tool_calls", None):
+        raise EmptyResponseError(f"pusta tresc, finish_reason={getattr(choices[0], 'finish_reason', '?')}")
+
+
+# modele, ktorym nie da sie wylaczyc myslenia (np. glm), zapamietane po pierwszym bledzie 400
+_must_reason: set[str] = set()
+
+
+async def ask_openrouter(client: openai.AsyncOpenAI, model: str, max_tokens: int, **kwargs: Any) -> Any:
+    """Pyta bez "myslenia", a jesli model go wymaga, to z najkrotszym i ukrytym."""
+    if model not in _must_reason:
+        try:
+            response = await client.chat.completions.create(
+                model=model, max_tokens=max_tokens, extra_body={"reasoning": {"effort": "none"}}, **kwargs
+            )
+            check_response(response)
+            return response
+        except openai.BadRequestError as exc:
+            if "reasoning" not in str(exc).lower():
+                raise
+            _must_reason.add(model)
+            log.info("model %s wymaga myslenia, pytam ponownie", model)
+
+    response = await client.chat.completions.create(
+        model=model,
+        # myslenie tez zjada max_tokens, bez zapasu odpowiedz bylaby pusta
+        max_tokens=max_tokens + 1500,
+        extra_body={"reasoning": {"effort": "low", "exclude": True}},
+        **kwargs,
+    )
+    check_response(response)
+    return response
+
+
+def groq_options(model: str, max_tokens: int) -> dict[str, Any]:
+    """Parametry rozumowania, ktore roznia sie miedzy modelami (zle koncza sie bledem 400)."""
+    if "gpt-oss" in model:
+        # tych modeli nie da sie uciszyc calkiem, a rozumowanie tez zjada max_tokens
+        return {"max_tokens": max_tokens + 400, "reasoning_effort": "low", "include_reasoning": False}
+    if "qwen" in model:
+        return {"max_tokens": max_tokens, "reasoning_effort": "none", "reasoning_format": "hidden"}
+    return {"max_tokens": max_tokens}
+
+
+def _pause_after(exc: Exception) -> float:
+    """Na ile sekund odpuscic model po bledzie."""
+    status = getattr(exc, "status_code", None)
+    if status == 429:
+        try:
+            return max(1.0, float(exc.response.headers.get("retry-after", "")))  # type: ignore[attr-defined]
+        except ValueError:
+            return 30.0
+    # zly klucz, brak srodkow, model zniknal albo blokuja go ustawienia prywatnosci
+    if status in (400, 401, 402, 403, 404):
+        return 600.0
+    return 30.0
 
 
 @dataclass(slots=True)
@@ -80,11 +139,22 @@ class GroqService:
         vision_model: str,
         tools: ToolRegistry,
         stt_model: str = "whisper-large-v3-turbo",
+        fallback_model: str = "",
+        memory_model: str = "",
+        openrouter_key: str = "",
+        openrouter_model: str = "",
+        openrouter_vision_model: str = "",
     ) -> None:
         self.client = AsyncGroq(api_key=api_key, timeout=None)
         self.chat_model = chat_model
         self.vision_model = vision_model
         self.stt_model = stt_model
+        self.fallback_model = fallback_model
+        self.memory_model = memory_model or chat_model
+        self.openrouter = openrouter_client(openrouter_key) if openrouter_key else None
+        self.openrouter_model = openrouter_model
+        self.openrouter_vision_model = openrouter_vision_model
+        self._paused_until: dict[str, float] = {}
         self.tools = tools
         self.stats = ApiStats()
 
@@ -100,13 +170,43 @@ class GroqService:
         self.stats.queue_time += float(getattr(usage, "queue_time", 0.0) or 0.0)
         self.stats.total_time += float(getattr(usage, "total_time", 0.0) or 0.0)
 
-    def build_system_prompt(self, memory_context: str = "") -> str:
-        parts = [get_active_persona()]
+    def _available(self, model: str) -> bool:
+        return time.monotonic() >= self._paused_until.get(model, 0.0)
 
-        if memory_context:
-            parts.append(memory_context)
-        
-        return "\n\n".join(parts)
+    def _pause(self, model: str, exc: Exception) -> None:
+        seconds = _pause_after(exc)
+        self._paused_until[model] = time.monotonic() + seconds
+        log.warning("model %s odpada na %.0fs, biore nastepny: %s", model, seconds, str(exc)[:300])
+
+    async def _create(
+        self, model: str, max_tokens: int, *, vision: bool = False, **kwargs: Any
+    ) -> tuple[Any, str]:
+        """Kolejno: openrouter, model groqa, zapasowy model groqa. Zwraca odpowiedz i nazwe modelu."""
+        free_model = self.openrouter_vision_model if vision else self.openrouter_model
+        if self.openrouter is not None and free_model and self._available(free_model):
+            try:
+                return await ask_openrouter(self.openrouter, free_model, max_tokens, **kwargs), free_model
+            except Exception as exc:  # cokolwiek sie stanie, zostaje groq
+                self._pause(free_model, exc)
+
+        # zapasowy model nie widzi obrazkow; limity sa osobne dla kazdego modelu
+        fallback = self.fallback_model if not vision and self.fallback_model != model else ""
+        if fallback and self._available(model):
+            try:
+                client = self.client.with_options(max_retries=0)
+                response = await client.chat.completions.create(
+                    model=model, **groq_options(model, max_tokens), **kwargs
+                )
+                return response, model
+            except RateLimitError as exc:
+                self._pause(model, exc)
+
+        # ostatnia deska ratunku: tu biblioteka groq sama czeka na limit
+        model = fallback or model
+        response = await self.client.chat.completions.create(
+            model=model, **groq_options(model, max_tokens), **kwargs
+        )
+        return response, model
 
     async def generate_reply(
         self,
@@ -114,13 +214,16 @@ class GroqService:
         model: str,
         system_prompt: str,
         user_prompt: str,
+        history: list[dict[str, Any]] | None = None,
         image_data_url: str | None = None,
         temperature: float = 0.8,
         max_tokens: int = 160,
         tool_loop_limit: int = 4,
-        enable_tools: bool = True,
+        tools: list[dict[str, Any]] | None = None,
     ) -> str:
-        messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
+        if tools:
+            system_prompt = f"{system_prompt}\n\n{_TOOLS_HINT}"
+        messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}, *(history or [])]
         
         if image_data_url is None:
             messages.append({"role": "user", "content": user_prompt})
@@ -140,38 +243,32 @@ class GroqService:
             started = time.monotonic()
 
             try:
-                kwargs: dict[str, Any] = {
-                    "model": model,
-                    "messages": messages,
-                    "temperature": temperature,
-                    "max_tokens": max_tokens,
-                    "reasoning_effort": "none",
-                    "reasoning_format": "hidden",
-                }
-
-                if enable_tools:
-                    kwargs["tools"] = self.tools.schemas
+                kwargs: dict[str, Any] = {"messages": messages, "temperature": temperature}
+                if tools:
+                    kwargs["tools"] = tools
                     kwargs["tool_choice"] = "auto"
-                
-                response = await self.client.chat.completions.create(**kwargs)
+
+                response, used_model = await self._create(
+                    model, max_tokens, vision=image_data_url is not None, **kwargs
+                )
             except Exception as exc:
                 self.stats.failures += 1
                 log.error(
-                    "groq chat request failed model=%s attempt=%d tools=%s: %s",
-                    model, attempt, enable_tools, exc,
+                    "chat request failed model=%s attempt=%d tools=%s: %s",
+                    model, attempt, len(tools or []), exc,
                 )
 
-                if enable_tools and "tool_use_failed" in str(exc).lower():
+                if tools and "tool_use_failed" in str(exc).lower():
                     log.warning("ponawiam zapytanie bez narzedzi (tool_use_failed)")
                     return await self.generate_reply(
                         model=model,
                         system_prompt=system_prompt,
                         user_prompt=user_prompt,
+                        history=history,
                         image_data_url=image_data_url,
                         temperature=temperature,
                         max_tokens=max_tokens,
                         tool_loop_limit=0,
-                        enable_tools=False,
                     )
                 raise
 
@@ -181,8 +278,8 @@ class GroqService:
             tool_calls = getattr(choice, "tool_calls", None) or []
             usage = getattr(response, "usage", None)
             log.info(
-                "groq chat request model=%s attempt=%d czas=%.3fs tool_calls=%d prompt_tokens=%s completion_tokens=%s",
-                model, attempt, elapsed, len(tool_calls),
+                "chat request model=%s attempt=%d czas=%.3fs tool_calls=%d prompt_tokens=%s completion_tokens=%s",
+                used_model, attempt, elapsed, len(tool_calls),
                 getattr(usage, "prompt_tokens", "?"), getattr(usage, "completion_tokens", "?"),
             )
             
@@ -193,7 +290,18 @@ class GroqService:
                     {
                         "role": "assistant",
                         "content": choice.content or "",
-                        "tool_calls": tool_calls,
+                        # zwykly slownik, bo kolejna runda moze isc juz do innego dostawcy
+                        "tool_calls": [
+                            {
+                                "id": call.id,
+                                "type": "function",
+                                "function": {
+                                    "name": call.function.name,
+                                    "arguments": call.function.arguments or "{}",
+                                },
+                            }
+                            for call in tool_calls
+                        ],
                     }
                 )
 
@@ -221,24 +329,35 @@ class GroqService:
 
             content = choice.content or ""
             
-            return _clean_text(content)
+            return clean_reply(content)
 
         log.warning("osiagnieto limit petli narzedzi (tool_loop_limit=%d) dla modelu %s", tool_loop_limit, model)
-        return _clean_text("no i sie zesralo")
+        return clean_reply("no i sie zesralo")
 
-    async def analyze_image(self, *, system_prompt: str, user_prompt: str, image_bytes: bytes) -> str:
+    async def analyze_image(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        image_bytes: bytes,
+        history: list[dict[str, Any]] | None = None,
+        max_tokens: int = 220,
+        tools: list[dict[str, Any]] | None = None,
+    ) -> str:
         image_data_url = "data:image/jpeg;base64," + base64.b64encode(image_bytes).decode("ascii")
         
         self.stats.vision_requests += 1
-        log.info("groq vision request model=%s image_bytes=%d", self.vision_model, len(image_bytes))
+        log.info("vision request image_bytes=%d", len(image_bytes))
 
         return await self.generate_reply(
             model=self.vision_model,
             system_prompt=system_prompt,
             user_prompt=user_prompt,
+            history=history,
             image_data_url=image_data_url,
             temperature=0.7,
-            max_tokens=90,
+            max_tokens=max_tokens,
+            tools=tools,
         )
 
     async def generate_report(self, transcript: str) -> str:
@@ -269,9 +388,7 @@ class GroqService:
                 model=self.chat_model,
                 messages=messages,
                 temperature=0.3,
-                max_tokens=2500,
-                reasoning_effort="none",
-                reasoning_format="hidden",
+                **groq_options(self.chat_model, 2500),
             )
         except Exception as exc:
             self.stats.failures += 1
@@ -283,17 +400,15 @@ class GroqService:
         content = response.choices[0].message.content or ""
         log.info("groq report done czas=%.3fs dlugosc=%d", elapsed, len(content))
 
-        return _strip_think(content)
+        return strip_think(content)
 
-    async def extract_memory(self, transcript: str) -> dict[str, Any]:
+    async def extract_memory(self, transcript: str, known_profiles: str = "") -> dict[str, Any]:
+        """Zwraca {"people": [...], "lore": [...]} wyciagniete z logu czatu."""
         system_prompt = MEMORY_EXTRACTION_PERSONA
 
         user_prompt = (
-            "zapisz profile uzytkownikow i konkretne brudy z tego logu\n\n"
-            f"{transcript}\n\n"
-            "zwracany format json:\n"
-            "{\"profiles\":[{\"user_id\":\"123\",\"discord_name\":\"nick\",\"general_vibe\":\"krotki opis\"}],"
-            "\"dirt\":[{\"user_id\":\"123\",\"memory_text\":\"konkretny przypal\"}]}"
+            f"OBECNE PROFILE:\n{known_profiles or 'brak'}\n\n"
+            f"LOG CZATU:\n{transcript}"
         )
 
         self.stats.memory_requests += 1
@@ -301,17 +416,14 @@ class GroqService:
         log.info("groq memory extraction start chars=%d", len(transcript))
 
         base_kwargs: dict[str, Any] = {
-            "model": self.chat_model,
+            "model": self.memory_model,
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ],
             "temperature": 0.2,
-            # bylo 300 - za malo, ekstrakcja obcinala sie w polowie jsona i cala
-            # partia wiadomosci przepadala bez sladu (glowna przyczyna "teczka nic nie pamieta")
-            "max_tokens": 1500,
-            "reasoning_effort": "none",
-            "reasoning_format": "hidden",
+            # za maly limit ucina json w polowie i cala partia wiadomosci przepada
+            **groq_options(self.memory_model, 2000),
         }
 
         try:
@@ -322,7 +434,7 @@ class GroqService:
             except Exception as exc:
                 log.warning(
                     "model %s nie wspiera response_format=json_object (%s), ponawiam bez tego",
-                    self.chat_model, exc,
+                    self.memory_model, exc,
                 )
                 response = await self.client.chat.completions.create(**base_kwargs)
         except Exception as exc:
@@ -332,7 +444,7 @@ class GroqService:
 
         elapsed = time.monotonic() - started
         self._accumulate_usage(getattr(response, "usage", None))
-        raw_content = _strip_think(response.choices[0].message.content or "{}")
+        raw_content = strip_think(response.choices[0].message.content or "{}")
 
         try:
             payload = _extract_json(raw_content)
@@ -345,8 +457,8 @@ class GroqService:
             raise
 
         log.info(
-            "groq memory extraction done czas=%.3fs profile=%d brudy=%d",
-            elapsed, len(payload.get("profiles", []) or []), len(payload.get("dirt", []) or []),
+            "groq memory extraction done czas=%.3fs profile=%d lore=%d",
+            elapsed, len(payload.get("people") or []), len(payload.get("lore") or []),
         )
         return payload
 

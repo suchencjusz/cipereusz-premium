@@ -438,5 +438,48 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await self.bot.memory.get_profile("20"))
 
 
+    def _fake_openrouter(self, *answers: str) -> list[dict]:
+        """Openrouter odpowiadajacy po kolei podanymi tekstami; zwraca liste wyslanych zapytan."""
+        llm = self.bot.llm
+        llm.openrouter_model = llm.openrouter_memory_model = "z-ai/glm-5.3:free"
+        queue, sent = list(answers), []
+
+        def client(timeout=None):
+            async def create(**kwargs):
+                sent.append({**kwargs, "timeout": timeout})
+                message = SimpleNamespace(content=queue.pop(0), tool_calls=None)
+                return SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=None)
+
+            return SimpleNamespace(
+                chat=SimpleNamespace(completions=SimpleNamespace(create=create)),
+                with_options=lambda timeout: client(timeout),
+            )
+
+        llm.openrouter = client()
+        return sent
+
+    async def test_memory_goes_to_openrouter_first(self) -> None:
+        sent = self._fake_openrouter('{"people":[],"lore":[{"text":"z openroutera"}]}')
+        payload = await self.bot.llm.extract_memory("user_id=10 text=elo")
+        self.assertEqual(payload["lore"][0]["text"], "z openroutera")
+        self.assertEqual(self.requests, [])
+        self.assertEqual(sent[0]["timeout"], 90.0)
+        self.assertNotIn("response_format", sent[0])
+
+    async def test_memory_falls_back_to_groq_on_bad_json(self) -> None:
+        self._fake_openrouter("to nie json")
+        self.answers = ['{"people":[],"lore":[]}']
+        payload = await self.bot.llm.extract_memory("user_id=10 text=elo")
+        self.assertEqual(payload, {"people": [], "lore": []})
+        self.assertEqual(self.requests[0]["model"], self.bot.llm.memory_model)
+        # zly json to nie awaria modelu, rozmowy dalej ida przez openrouter
+        self.assertTrue(self.bot.llm._available("z-ai/glm-5.3:free"))
+
+    async def test_report_waits_longer_for_openrouter(self) -> None:
+        sent = self._fake_openrouter("raport z openroutera")
+        self.assertEqual(await self.bot.llm.generate_report("[12:00] Zenobi: elo"), "raport z openroutera")
+        self.assertEqual(sent[0]["timeout"], 90.0)
+        self.assertEqual(self.requests, [])
+
 if __name__ == "__main__":
     unittest.main()

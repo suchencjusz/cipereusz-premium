@@ -22,6 +22,7 @@ class BotConfig:
     openrouter_api_key: str
     openrouter_model: str
     openrouter_vision_model: str
+    openrouter_memory_model: str
     database_path: str
     random_reply_chance: float
     idle_seconds: int
@@ -114,6 +115,7 @@ def load_config() -> BotConfig:
         openrouter_api_key=os.getenv("OPENROUTER_API_KEY", "").strip(),
         openrouter_model=os.getenv("OPENROUTER_MODEL", "").strip(),
         openrouter_vision_model=os.getenv("OPENROUTER_VISION_MODEL", "").strip(),
+        openrouter_memory_model=os.getenv("OPENROUTER_MEMORY_MODEL", "").strip(),
         database_path=os.getenv("DATABASE_PATH", "./data/cipereusz-premium.sqlite3"),
         random_reply_chance=float(os.getenv("RANDOM_REPLY_CHANCE", "0.05")),
         idle_seconds=int(os.getenv("IDLE_SECONDS", "7200")),

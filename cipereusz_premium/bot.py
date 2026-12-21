@@ -166,6 +166,7 @@ class CipekBot(bridge.Bot):
             openrouter_key=config.openrouter_api_key,
             openrouter_model=config.openrouter_model,
             openrouter_vision_model=config.openrouter_vision_model,
+            openrouter_memory_model=config.openrouter_memory_model,
         )
         self.recent_messages: dict[int, deque[MessageRecord]] = defaultdict(
             lambda: deque(maxlen=self.config.memory_recent_messages)

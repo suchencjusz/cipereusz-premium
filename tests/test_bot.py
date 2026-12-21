@@ -481,5 +481,23 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent[0]["timeout"], 90.0)
         self.assertEqual(self.requests, [])
 
+    async def test_voice_reply_quotes_speech_and_speaks_the_same_text(self) -> None:
+        channel = FakeChannel(5)
+        session = SimpleNamespace(text_channel_id=5, guild=SimpleNamespace(id=GUILD), speak=mock.AsyncMock())
+        self.answers = ["pizza z ananasem to zbrodnia"]
+        with mock.patch.object(self.bot, "get_channel", return_value=channel):
+            await self.bot.reply_to_voice(session, ZENOBI, "cipku co myślisz o pizzy z ananasem")
+
+        self.assertIn("mówi do ciebie na kanale głosowym", self.requests[0]["messages"][-1]["content"])
+        self.assertEqual(channel.sent, ["> Zenobi: cipku co myślisz o pizzy z ananasem\npizza z ananasem to zbrodnia"])
+        session.speak.assert_awaited_once_with("pizza z ananasem to zbrodnia")
+
+        await self.bot.on_message(make_message(2**60, BOT, channel.sent[0], channel))
+        turns = [(turn.username, turn.content) for turn in self.bot.channel_history[5]]
+        self.assertEqual(turns, [
+            ("Zenobi", "cipku co myślisz o pizzy z ananasem"),
+            ("szary cipereuszek", "pizza z ananasem to zbrodnia"),
+        ])
+
 if __name__ == "__main__":
     unittest.main()

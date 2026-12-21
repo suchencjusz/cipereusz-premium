@@ -527,6 +527,7 @@ class GroqService:
         *,
         filename: str = "utterance.wav",
         language: str | None = "pl",
+        prompt: str = "",
     ) -> str:
         self.stats.stt_requests += 1
         started = time.monotonic()
@@ -539,6 +540,8 @@ class GroqService:
         }
         if language:
             kwargs["language"] = language
+        if prompt:
+            kwargs["prompt"] = prompt
 
         try:
             response = await self.client.audio.transcriptions.create(**kwargs)

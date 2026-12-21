@@ -34,7 +34,7 @@ Create a `.env` file from `.env.example` and fill in:
 - `RANDOM_PING_END_HOUR`
 - `TZ`
 - `VOICE_ENABLED`, `VOICE_ADMIN_ONLY`, `GROQ_STT_MODEL`, `VOICE_STT_LANGUAGE`
-- `VOICE_TRIGGER_WORDS`, `VOICE_TTS_VOICE`, `VOICE_TTS_RATE`
+- `VOICE_LISTEN`, `VOICE_TTS_VOICE`, `VOICE_TTS_RATE`
 - `LOG_LEVEL`, `LOG_FILE`, `MEMORY_PENDING_CAP`
 
 Pelny opis kazdej zmiennej jest w `.env.example`.

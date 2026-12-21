@@ -49,7 +49,7 @@ from .text import (
     worth_learning,
 )
 from .tools import create_default_tools
-from .voice import VOICE_STACK_AVAILABLE, VoiceSession, contains_trigger
+from .voice import VOICE_STACK_AVAILABLE, VoiceSession, addresses_bot
 
 log = logging.getLogger(__name__)
 
@@ -326,13 +326,16 @@ class CipekBot(bridge.Bot):
                 await ctx.respond(f"nie udalo sie dolaczyc: {type(exc).__name__}")
                 return
 
-            triggers = "/".join(self.config.voice_trigger_words)
-            message = (
-                f"jestem na {author_voice.channel.name} - Discord ma teraz obowiazkowe "
-                f"szyfrowanie E2EE (DAVE) na kanalach glosowych, ktorego py-cord jeszcze "
-                f"nie wspiera przy odbiorze dzwieku, wiec NIE sluchamy kanalu. zamiast tego: "
-                f"napisz na tym kanale \"{triggers}\" a odpowiem ci glosem"
-            )
+            if session.listening:
+                message = (
+                    f"jestem na {author_voice.channel.name} i slucham. zawolaj mnie po imieniu "
+                    "(cipereusz, cipek, cipus), to odpowiem glosem i tutaj na czacie"
+                )
+            else:
+                message = (
+                    f"jestem na {author_voice.channel.name}, ale nie slysze kanalu. "
+                    "napisz tu do mnie po imieniu, to odpowiem glosem"
+                )
             await ctx.respond(message)
 
         @self.bridge_command(name="wyjdz", aliases=["leave", "rozlacz"])
@@ -711,7 +714,7 @@ class CipekBot(bridge.Bot):
                 and voice_session.channel is not None
                 and message.channel.id == voice_session.text_channel_id
                 and normalized_content
-                and contains_trigger(normalized_content, self.config.voice_trigger_words)
+                and addresses_bot(normalized_content)
             ):
                 author_voice_state = getattr(message.author, "voice", None)
                 author_channel = getattr(author_voice_state, "channel", None)
@@ -806,6 +809,8 @@ class CipekBot(bridge.Bot):
         text = self._normalize_message_content(message)
 
         if self.user is not None and message.author.id == self.user.id:
+            # cytat rozpoznanej mowy jest juz w historii jako wypowiedz tej osoby
+            text = "\n".join(line for line in text.splitlines() if not line.startswith(">"))
             # linki do gifow i doklejone oznaczenia to robota kodu, model by je kopiowal
             text = drop_name_pings(drop_urls(text), [user.display_name for user in message.mentions])
         elif any(_is_image_attachment(attachment) for attachment in message.attachments):
@@ -1023,6 +1028,34 @@ class CipekBot(bridge.Bot):
 
         if not draft.image_url:
             await self._maybe_send_image_reply(message, guild_id, chance=self.config.image_reply_chance)
+
+    async def reply_to_voice(self, session: VoiceSession, user: Any, text: str) -> None:
+        """Odpowiedz na wypowiedz z kanalu glosowego: na czat (z cytatem) i na glos."""
+        channel = self.get_channel(session.text_channel_id)
+        if channel is None:
+            return
+        name = getattr(user, "display_name", None) or str(user)
+        text = truncate_words(text, _TURN_MAX_CHARS)
+        await self._load_history(channel)
+        heard_at = discord.utils.time_snowflake(discord.utils.utcnow())
+
+        async with channel.typing():
+            draft = await self._compose(
+                channel,
+                session.guild.id,
+                target_id=user.id,
+                target_name=name,
+                prompt=f"{name} (mówi do ciebie na kanale głosowym): {text}\n{REPLY_REMINDER}",
+                message_text=text,
+                topic=text,
+            )
+        if not draft.text:
+            return
+
+        self.channel_history[channel.id].append(ChatTurn(heard_at, name, text, False))
+        await channel.send(f"> {name}: {discord.utils.escape_mentions(text)}\n{draft.content}")
+        await self._mark_lore_used(draft)
+        await session.speak(draft.text)
 
     async def _random_interruption(self, message: discord.Message) -> None:
         if message.guild is None or message.guild.me is None:

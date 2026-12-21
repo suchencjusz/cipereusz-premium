@@ -367,6 +367,76 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
             await self.bot.on_raw_reaction_remove(payload)
         self.assertEqual(await self.bot.memory.get_hits(GUILD), [])
 
+    def _ctx(self, author, channel: FakeChannel) -> SimpleNamespace:
+        responses: list = []
+
+        async def respond(content=None, **kwargs) -> None:
+            responses.append(content if content is not None else kwargs.get("embed"))
+
+        async def defer(**_kwargs) -> None: ...
+
+        return SimpleNamespace(
+            author=author, guild=channel.guild, channel=channel, respond=respond, defer=defer,
+            command=SimpleNamespace(reset_cooldown=mock.Mock()), responses=responses,
+        )
+
+    async def test_report_shrinks_log_when_request_is_too_large(self) -> None:
+        channel = FakeChannel(5)
+        channel.past = [make_message(i, ZENOBI, "x" * 200, channel) for i in range(1, 101)]
+
+        async def too_large():
+            raise openai.APIStatusError(
+                "Request too large for model",
+                response=httpx.Response(413, request=httpx.Request("POST", "http://x")),
+                body=None,
+            )
+
+        self.answers = [too_large, "linia\n" * 500]
+        ctx = self._ctx(ZENOBI, channel)
+        await self.bot.get_command("raport").callback(ctx, 100)
+
+        sizes = [len(r["messages"][1]["content"]) for r in self.requests]
+        self.assertGreater(sizes[0], sizes[1])
+        ctx.command.reset_cooldown.assert_not_called()
+        self.assertTrue(all(0 < len(text) <= 2000 for text in [*ctx.responses, *channel.sent]))
+        self.assertEqual(len(ctx.responses) + len(channel.sent), 2)
+
+    async def test_failed_report_does_not_use_cooldown(self) -> None:
+        channel = FakeChannel(5)
+        channel.past = [make_message(1, ZENOBI, "elo", channel)]
+
+        async def broken():
+            raise RuntimeError("api lezy")
+
+        self.answers = [broken]
+        ctx = self._ctx(ZENOBI, channel)
+        await self.bot.get_command("raport").callback(ctx, 200)
+        ctx.command.reset_cooldown.assert_called_once_with(ctx)
+        self.assertIn("RuntimeError", ctx.responses[0])
+
+    async def test_memory_of_someone_else_and_forget_only_for_admin(self) -> None:
+        channel = FakeChannel(5)
+        await self.bot.memory.save_profile("20", "Klakson", "trąbi na wszystkich")
+        await self.bot.memory.add_lore(GUILD, "przypal", "Klakson zatrąbił na policję", ["20"])
+        entry = (await self.bot.memory.user_lore(GUILD, ["20"]))[0]
+
+        ctx = self._ctx(ZENOBI, channel)
+        await self.bot.get_command("pamiec").callback(ctx, KLAKSON)
+        self.assertEqual(ctx.responses[0].title, "teczka: Klakson")
+        self.assertIn(f"**{entry.id}**", ctx.responses[0].description)
+
+        await self.bot.get_command("zapomnij").callback(ctx, str(entry.id), None)
+        await self.bot.get_command("zapomnij").callback(ctx, "wszystko", KLAKSON)
+        self.assertEqual(ctx.responses[1:], ["zapominac moze tylko admin bota"] * 2)
+        self.assertIsNotNone(await self.bot.memory.get_profile("20"))
+
+        admin = SimpleNamespace(id=self.bot.config.admin_user_id, display_name="admin", bot=False)
+        ctx = self._ctx(admin, channel)
+        await self.bot.get_command("zapomnij").callback(ctx, str(entry.id), None)
+        await self.bot.get_command("zapomnij").callback(ctx, "wszystko", KLAKSON)
+        self.assertEqual(await self.bot.memory.user_lore(GUILD, ["20"]), [])
+        self.assertIsNone(await self.bot.memory.get_profile("20"))
+
 
 if __name__ == "__main__":
     unittest.main()

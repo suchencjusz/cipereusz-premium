@@ -108,6 +108,30 @@ def speech_text(text: str) -> str:
     return re.sub(r"\s+", " ", "".join(kept)).strip()
 
 
+def split_message(text: str, limit: int = 1900) -> list[str]:
+    """Dzieli dlugi tekst na kawalki dla discorda (limit 2000 znakow), najchetniej na liniach."""
+    chunks: list[str] = []
+    current = ""
+    for line in text.strip().split("\n"):
+        # pojedyncza linia dluzsza niz limit tez musi sie zmiescic
+        while len(line) > limit:
+            cut = line.rfind(" ", 0, limit)
+            cut = cut if cut > 0 else limit
+            if current:
+                chunks.append(current)
+                current = ""
+            chunks.append(line[:cut])
+            line = line[cut:].lstrip()
+        if current and len(current) + len(line) + 1 > limit:
+            chunks.append(current)
+            current = line
+        else:
+            current = f"{current}\n{line}" if current else line
+    if current.strip():
+        chunks.append(current)
+    return [chunk for chunk in chunks if chunk.strip()]
+
+
 def build_history(turns: Iterable[ChatTurn], max_chars: int = 1800) -> list[dict[str, Any]]:
     """Zamienia wiadomosci z kanalu na role user/assistant, sklejajac sasiednie.
 

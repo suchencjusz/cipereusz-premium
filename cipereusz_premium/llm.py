@@ -99,6 +99,19 @@ def groq_options(model: str, max_tokens: int) -> dict[str, Any]:
     return {"max_tokens": max_tokens}
 
 
+# raport: najpierw caly log, potem coraz krotsze koncowki, gdy model ma za maly limit tokenow
+_REPORT_SIZES = (12000, 7000, 4000)
+_REPORT_MAX_TOKENS = 2500
+
+
+def _too_large(exc: Exception) -> bool:
+    """Zapytanie przekracza limit tokenow modelu (na minute albo kontekstu)."""
+    if getattr(exc, "status_code", None) == 413:
+        return True
+    text = str(exc).lower()
+    return any(hint in text for hint in ("too large", "context length", "context_length", "reduce the length"))
+
+
 def _pause_after(exc: Exception) -> float:
     """Na ile sekund odpuscic model po bledzie."""
     status = getattr(exc, "status_code", None)
@@ -361,46 +374,49 @@ class GroqService:
         )
 
     async def generate_report(self, transcript: str) -> str:
-        """Generuje raport z aktywnosci serwera w stylu ASD-STE100.
+        """Raport z logu czatu: ta sama kolejnosc modeli co rozmowa (openrouter, groq, zapasowy).
 
-        Uzywa wyzszego max_tokens niz zwykle odpowiedzi (raport ma byc
-        rozbudowany) i nizszej temperatury (ma trzymac sie faktow).
-        Nie przepuszcza wyniku przez _clean_text - raport ma zachowac
-        strukture i czytelnosc.
+        Gdy log nie miesci sie w limicie tokenow modelu (groq odpowiada 413),
+        probuje dalej z coraz krotszym fragmentem - najnowsze wiadomosci zostaja.
         """
-        user_prompt = (
-            "napisz szczegolowy raport z ponizszego logu czatu\n"
-            "rozpisz sie, podaj konkrety, cytuj wazne wypowiedzi\n\n"
-            f"{transcript}"
-        )
+        sizes = sorted({min(len(transcript), size) for size in _REPORT_SIZES}, reverse=True)
 
-        messages: list[dict[str, Any]] = [
-            {"role": "system", "content": REPORT_PERSONA},
-            {"role": "user", "content": user_prompt},
-        ]
+        for attempt, size in enumerate(sizes):
+            part = transcript[-size:]
+            messages: list[dict[str, Any]] = [
+                {"role": "system", "content": REPORT_PERSONA},
+                {
+                    "role": "user",
+                    "content": (
+                        "napisz szczegolowy raport z ponizszego logu czatu\n"
+                        "rozpisz sie, podaj konkrety, cytuj wazne wypowiedzi\n\n"
+                        f"{part}"
+                    ),
+                },
+            ]
+            self.stats.chat_requests += 1
+            started = time.monotonic()
+            log.info("report request chars=%d", len(part))
+            try:
+                response, used_model = await self._create(
+                    self.chat_model, _REPORT_MAX_TOKENS, messages=messages, temperature=0.3
+                )
+            except Exception as exc:
+                self.stats.failures += 1
+                if _too_large(exc) and attempt + 1 < len(sizes):
+                    log.warning("raport: log za dlugi (%d znakow), skracam: %s", len(part), str(exc)[:200])
+                    continue
+                log.error("blad generowania raportu: %s", exc)
+                raise
 
-        self.stats.chat_requests += 1
-        started = time.monotonic()
-        log.info("groq report request chars=%d", len(transcript))
-
-        try:
-            response = await self.client.chat.completions.create(
-                model=self.chat_model,
-                messages=messages,
-                temperature=0.3,
-                **groq_options(self.chat_model, 2500),
+            self._accumulate_usage(getattr(response, "usage", None))
+            content = strip_think(response.choices[0].message.content or "")
+            log.info(
+                "report done model=%s czas=%.3fs dlugosc=%d",
+                used_model, time.monotonic() - started, len(content),
             )
-        except Exception as exc:
-            self.stats.failures += 1
-            log.error("blad generowania raportu: %s", exc)
-            raise
-
-        elapsed = time.monotonic() - started
-        self._accumulate_usage(getattr(response, "usage", None))
-        content = response.choices[0].message.content or ""
-        log.info("groq report done czas=%.3fs dlugosc=%d", elapsed, len(content))
-
-        return strip_think(content)
+            return content
+        return ""
 
     async def extract_memory(self, transcript: str, known_profiles: str = "") -> dict[str, Any]:
         """Zwraca {"people": [...], "lore": [...]} wyciagniete z logu czatu."""

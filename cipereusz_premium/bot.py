@@ -44,6 +44,7 @@ from .text import (
     drop_raw_mentions,
     drop_urls,
     fold,
+    split_message,
     truncate_words,
     worth_learning,
 )
@@ -101,6 +102,10 @@ _STAR_EMOJI = "⭐"
 _STAR_THRESHOLD = 2
 _HIT_MAX_CHARS = 250
 _EMPTY_REPLY = "no i sie zesralo"
+
+
+class ReportError(Exception):
+    """Raport nie wyszedl z powodu, ktory warto pokazac uzytkownikowi."""
 
 
 @dataclass(slots=True)
@@ -190,7 +195,7 @@ class CipekBot(bridge.Bot):
         @self.bridge_command(name="pomoc", aliases=["komendy", "help"])
         async def pomoc(ctx: bridge.BridgeContext) -> None:
             embed = discord.Embed(title="komendy", color=discord.Color.dark_teal())
-            embed.add_field(name="info", value="/pomoc /pamiec /zapomnij /teczka /api /tryb /dbtest /uczsie /dolacz /wyjdz /eksport /raport", inline=False)
+            embed.add_field(name="info", value="/pomoc /pamiec [@ktos] /zapomnij (admin) /teczka /api /tryb /dbtest /uczsie /dolacz /wyjdz /eksport /raport", inline=False)
             embed.set_footer(text="dziala tez z prefiksem !")
             await ctx.respond(embed=embed)
 
@@ -208,43 +213,37 @@ class CipekBot(bridge.Bot):
             await ctx.respond(embed=embed)
 
         @self.bridge_command(name="pamiec", aliases=["comniewiesz"])
-        async def pamiec(ctx: bridge.BridgeContext) -> None:
-            """pokazuje co cipek o tobie pamieta"""
+        @bridge.bridge_option("kto", discord.User, required=False, default=None, description="o kim (domyslnie ty)")
+        async def pamiec(ctx: bridge.BridgeContext, kto: discord.User = None) -> None:
+            """pokazuje co cipek pamieta o tobie albo o wskazanej osobie"""
             if ctx.guild is None:
                 await ctx.respond("to dziala tylko na serwerze", ephemeral=True)
                 return
-            user_id = str(ctx.author.id)
-            profile = await self.memory.get_profile(user_id)
-            entries = await self.memory.user_lore(ctx.guild.id, [user_id], limit=10)
-            if profile is None and not entries:
-                await ctx.respond("nic na ciebie nie mam", ephemeral=True)
+            target = kto or ctx.author
+            embed = await self._memory_embed(ctx.guild.id, target, is_self=target.id == ctx.author.id)
+            if embed is None:
+                about = "ciebie" if target.id == ctx.author.id else target.display_name
+                await ctx.respond(f"nic na {about} nie mam", ephemeral=True)
                 return
-
-            lines: list[str] = []
-            if profile is not None:
-                lines.append(profile.profile or "opisu jeszcze brak")
-                if profile.aliases:
-                    lines.append(f"ksywki: {', '.join(profile.aliases)}")
-            lines += [f"**{entry.id}** [{entry.date}] {entry.text}" for entry in entries]
-            embed = discord.Embed(
-                title="twoja teczka", description="\n\n".join(lines), color=discord.Color.dark_teal()
-            )
-            embed.set_footer(text="/zapomnij <numer> albo /zapomnij wszystko")
             await ctx.respond(embed=embed, ephemeral=True)
 
         @self.bridge_command(name="zapomnij", aliases=["forget"])
-        async def zapomnij(ctx: bridge.BridgeContext, co: str = "") -> None:
-            """kasuje wpis o tobie (numer z /pamiec) albo wszystko"""
-            user_id = str(ctx.author.id)
+        @bridge.bridge_option("co", str, required=False, default="", description="numer wpisu albo: wszystko")
+        @bridge.bridge_option("kto", discord.User, required=False, default=None, description="czyje wszystko")
+        async def zapomnij(ctx: bridge.BridgeContext, co: str = "", kto: discord.User = None) -> None:
+            """(admin) kasuje wpis o numerze z /pamiec albo wszystko o wskazanej osobie"""
+            if ctx.author.id != self.config.admin_user_id:
+                await ctx.respond("zapominac moze tylko admin bota", ephemeral=True)
+                return
             co = co.strip().lower()
-            if co == "wszystko":
-                removed = await self.memory.forget_user(user_id)
-                message = f"skasowane: profil i wspomnienia ({removed})"
-            elif co.isdecimal():
-                found = await self.memory.forget_entry(user_id, int(co))
-                message = "skasowane" if found else "nie ma takiego wpisu o tobie"
+            if co.isdecimal():
+                found = await self.memory.forget_entry(int(co))
+                message = f"skasowane: wpis {co}" if found else f"nie ma wpisu {co}"
+            elif co == "wszystko" and kto is not None:
+                removed = await self.memory.forget_user(str(kto.id))
+                message = f"skasowane: profil i wspomnienia {kto.display_name} ({removed})"
             else:
-                message = "podaj numer wpisu z /pamiec albo napisz: wszystko"
+                message = "podaj numer wpisu z /pamiec albo: wszystko @osoba"
             await ctx.respond(message, ephemeral=True)
 
         @self.bridge_command(name="dbtest", aliases=["bazatest", "testdb"])
@@ -419,78 +418,79 @@ class CipekBot(bridge.Bot):
 
         @self.bridge_command(name="raport", aliases=["report", "summary"])
         @commands.cooldown(1, 180, commands.BucketType.user)
-        async def raport(ctx: bridge.BridgeContext, ilosc=200) -> None:
+        @bridge.bridge_option(
+            "ilosc", int, required=False, default=200, min_value=10, max_value=500,
+            description="ile ostatnich wiadomosci (10-500)",
+        )
+        async def raport(ctx: bridge.BridgeContext, ilosc: int = 200) -> None:
             """raport z kanalu (ilosc = ile wiadomosci, domyslnie 200)"""
-            if ctx.guild is None:
-                await ctx.respond("to dziala tylko na serwerze", ephemeral=True)
-                return
-
             try:
-                ilosc = int(ilosc)
-            except (TypeError, ValueError):
-                ilosc = 200
-            ilosc = max(10, min(500, ilosc))
-            await ctx.defer()
-
-            records: list[str] = []
-            try:
-                async for msg in ctx.channel.history(limit=ilosc, oldest_first=False):
-                    if msg.author.bot:
-                        continue
-                    content = self._normalize_message_content(msg)
-                    if not content:
-                        continue
-                    ts = msg.created_at.strftime("%Y-%m-%d %H:%M")
-                    records.append(f"[{ts}] {msg.author.display_name}: {content}")
-            except Exception:
-                log.exception("raport: blad pobierania historii kanalu")
-                await ctx.respond("nie udalo sie pobrac historii kanalu")
+                if ctx.guild is None:
+                    raise ReportError("to dziala tylko na serwerze")
+                await ctx.defer()
+                chunks = await self._make_report(ctx.channel, ilosc)
+            except Exception as exc:
+                # limit ma chronic tokeny, wiec nieudany raport go nie zuzywa
+                ctx.command.reset_cooldown(ctx)
+                if isinstance(exc, ReportError):
+                    message = str(exc)
+                else:
+                    log.exception("raport nieudany")
+                    message = f"raport sie nie udal ({type(exc).__name__}), mozesz sprobowac od razu"
+                await ctx.respond(message)
                 return
 
-            if not records:
-                await ctx.respond("brak wiadomosci do raportu")
-                return
+            await ctx.respond(chunks[0])
+            for chunk in chunks[1:]:
+                await ctx.channel.send(chunk)
 
-            # odwroc bo history(oldest_first=False) daje od najnowszych
-            records.reverse()
-            transcript = "\n".join(records)
+    async def _memory_embed(self, guild_id: int, target: Any, *, is_self: bool) -> discord.Embed | None:
+        """Wszystko, co bot ma o danej osobie: opis, ksywki i wspomnienia z numerami."""
+        user_id = str(target.id)
+        profile = await self.memory.get_profile(user_id)
+        entries = await self.memory.user_lore(guild_id, [user_id], limit=15)
+        if profile is None and not entries:
+            return None
 
-            # ogranicz dlugosc transkryptu zeby nie przekroczyc limitu kontekstu
-            if len(transcript) > 12000:
-                transcript = transcript[-12000:]
+        lines: list[str] = []
+        if profile is not None:
+            lines.append(profile.profile or "opisu jeszcze brak")
+            if profile.aliases:
+                lines.append(f"ksywki: {', '.join(profile.aliases)}")
+        lines += [f"**{entry.id}** [{entry.date}] {entry.text}" for entry in entries]
+        # limit opisu embeda to 4096 znakow
+        description = truncate_words("\n\n".join(lines), 4000)
+        title = "twoja teczka" if is_self else f"teczka: {target.display_name}"
+        embed = discord.Embed(title=title, description=description, color=discord.Color.dark_teal())
+        embed.set_footer(text="kasowac moze tylko admin bota: /zapomnij <numer> albo /zapomnij wszystko @osoba")
+        return embed
 
-            try:
-                report_text = await self.llm.generate_report(transcript)
-            except Exception:
-                log.exception("raport: blad generowania raportu")
-                await ctx.respond("nie udalo sie wygenerowac raportu")
-                return
+    async def _make_report(self, channel: Any, limit: int) -> list[str]:
+        """Pobiera historie kanalu i zwraca raport pociety na wiadomosci discorda."""
+        limit = max(10, min(500, int(limit)))
+        records: list[str] = []
+        try:
+            async for msg in channel.history(limit=limit, oldest_first=False):
+                if msg.author.bot:
+                    continue
+                content = self._normalize_message_content(msg)
+                if not content:
+                    continue
+                ts = msg.created_at.strftime("%Y-%m-%d %H:%M")
+                records.append(f"[{ts}] {msg.author.display_name}: {content}")
+        except discord.Forbidden as exc:
+            raise ReportError("nie mam uprawnien do czytania historii tego kanalu") from exc
 
-            if not report_text:
-                await ctx.respond("raport wyszedl pusty, pewnie za malo materialu")
-                return
+        if not records:
+            raise ReportError("brak wiadomosci do raportu")
 
-            # discord ma limit 2000 znakow na wiadomosc
-            if len(report_text) <= 1990:
-                await ctx.respond(report_text)
-            else:
-                # dziel na chunki po ~1900 znakow na granicy linii
-                chunks: list[str] = []
-                current = ""
-                for line in report_text.split("\n"):
-                    if len(current) + len(line) + 1 > 1900:
-                        chunks.append(current)
-                        current = line
-                    else:
-                        current = f"{current}\n{line}" if current else line
-                if current:
-                    chunks.append(current)
-
-                for i, chunk in enumerate(chunks):
-                    if i == 0:
-                        await ctx.respond(chunk)
-                    else:
-                        await ctx.channel.send(chunk)
+        # history(oldest_first=False) daje od najnowszych
+        records.reverse()
+        report_text = await self.llm.generate_report("\n".join(records))
+        chunks = split_message(report_text)
+        if not chunks:
+            raise ReportError("raport wyszedl pusty, pewnie za malo materialu")
+        return chunks
 
     async def _build_export_zip(self) -> str:
         """Pakuje do jednego zip-a: bezpieczna kopie bazy danych, wszystkie

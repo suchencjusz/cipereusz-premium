@@ -6,7 +6,8 @@ from types import SimpleNamespace
 from unittest import mock
 
 try:
-    from cipereusz_premium.voice import STT_PROMPT, SpeechCollector, VoiceSession, addresses_bot, to_wav
+    from cipereusz_premium.stt import STT_PROMPT, SpeechToText, addresses_bot, to_wav, to_whisper_audio
+    from cipereusz_premium.voice import SpeechCollector, VoiceSession
 except ImportError as exc:
     raise unittest.SkipTest(f"brak zaleznosci: {exc}")
 
@@ -59,32 +60,69 @@ class TestSpeechCollector(unittest.TestCase):
             self.assertEqual((wav.getnchannels(), wav.getframerate(), wav.getnframes()), (1, 48000, 48000))
 
 
+class TestSpeechToText(unittest.IsolatedAsyncioTestCase):
+    def _stt(self, mode: str, local: str, groq: str | Exception) -> SpeechToText:
+        config = SimpleNamespace(
+            voice_stt=mode, voice_stt_language="pl", voice_stt_local_model="base",
+            voice_stt_threads=2, voice_stt_model_dir="/tmp",
+        )
+        groq_mock = mock.AsyncMock(side_effect=groq) if isinstance(groq, Exception) else mock.AsyncMock(return_value=groq)
+        stt = SpeechToText(config, SimpleNamespace(transcribe_audio=groq_mock))
+        if stt.local is not None:
+            stt.local.transcribe = mock.AsyncMock(return_value=local)
+        return stt
+
+    async def test_hybrid_sends_to_groq_only_speech_for_bot(self) -> None:
+        stt = self._stt("hybrid", local="no i co z tą pizzą", groq="nie powinno")
+        self.assertEqual(await stt.hear(pcm(1, 3000)), "")
+        stt.llm.transcribe_audio.assert_not_awaited()
+
+        stt = self._stt("hybrid", local="cipereuszu co ty na pizze", groq="Cipereuszu, co ty na pizzę?")
+        self.assertEqual(await stt.hear(pcm(1, 3000)), "Cipereuszu, co ty na pizzę?")
+        self.assertEqual(stt.llm.transcribe_audio.call_args.kwargs["prompt"], STT_PROMPT)
+
+        stt = self._stt("hybrid", local="cipek co tam", groq=RuntimeError("limit"))
+        self.assertEqual(await stt.hear(pcm(1, 3000)), "cipek co tam")
+
+    async def test_local_and_groq_modes(self) -> None:
+        stt = self._stt("local", local="cipek co tam", groq="nie powinno")
+        self.assertEqual(await stt.hear(pcm(1, 3000)), "cipek co tam")
+        stt.llm.transcribe_audio.assert_not_awaited()
+
+        stt = self._stt("groq", local="", groq="cipku słyszysz")
+        self.assertIsNone(stt.local)
+        self.assertEqual(await stt.hear(pcm(1, 3000)), "cipku słyszysz")
+
+        for heard in ("no i co", STT_PROMPT):
+            stt = self._stt("groq", local="", groq=heard)
+            self.assertEqual(await stt.hear(pcm(1, 3000)), "")
+
+    def test_whisper_audio_is_16khz_mono(self) -> None:
+        audio = to_whisper_audio(pcm(1, 16384))
+        self.assertEqual(len(audio), 16000)
+        self.assertAlmostEqual(float(abs(audio).max()), 0.5, places=3)
+
+
 class TestVoiceSession(unittest.IsolatedAsyncioTestCase):
     def _session(self, heard: str) -> VoiceSession:
-        bot = SimpleNamespace(
-            config=SimpleNamespace(voice_stt_language="pl"),
-            llm=SimpleNamespace(transcribe_audio=mock.AsyncMock(return_value=heard)),
-            reply_to_voice=mock.AsyncMock(),
-        )
+        bot = SimpleNamespace(stt=SimpleNamespace(hear=mock.AsyncMock(return_value=heard)), reply_to_voice=mock.AsyncMock())
         return VoiceSession(bot, SimpleNamespace(id=1), text_channel_id=5)
 
     async def test_replies_only_when_addressed(self) -> None:
         session = self._session("cipereuszu co sądzisz o pizzy")
         await session.handle_speech(ZENOBI, pcm(1, 3000))
         session.bot.reply_to_voice.assert_awaited_once_with(session, ZENOBI, "cipereuszu co sądzisz o pizzy")
-        self.assertEqual(session.bot.llm.transcribe_audio.call_args.kwargs["prompt"], STT_PROMPT)
         self.assertFalse(session.busy)
 
-        for heard in ("no i co z tą pizzą", STT_PROMPT):
-            session = self._session(heard)
-            await session.handle_speech(ZENOBI, pcm(1, 3000))
-            session.bot.reply_to_voice.assert_not_awaited()
+        session = self._session("")
+        await session.handle_speech(ZENOBI, pcm(1, 3000))
+        session.bot.reply_to_voice.assert_not_awaited()
 
     async def test_busy_bot_does_not_even_transcribe(self) -> None:
         session = self._session("cipek")
         session.busy = True
         await session.handle_speech(ZENOBI, pcm(1, 3000))
-        session.bot.llm.transcribe_audio.assert_not_awaited()
+        session.bot.stt.hear.assert_not_awaited()
 
 
 if __name__ == "__main__":

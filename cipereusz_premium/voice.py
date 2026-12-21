@@ -1,16 +1,11 @@
 from __future__ import annotations
 
 import asyncio
-import io
 import logging
 import os
-import re
 import tempfile
 import threading
 import time
-import unicodedata
-import wave
-from array import array
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -21,6 +16,7 @@ try:
 except ImportError:  # pragma: no cover - biblioteka jest opcjonalna
     edge_tts = None  # type: ignore[assignment]
 
+from .stt import SAMPLE_RATE, peak
 from .text import speech_text
 
 if TYPE_CHECKING:
@@ -34,9 +30,7 @@ VOICE_STACK_AVAILABLE = edge_tts is not None
 # Wydany py-cord 2.8.1 tego nie umie i zamiast mowy dostaje cisze, dlatego
 # SpeechCollector ostrzega w logu, gdy przychodzi sam dzwiek o zerowej glosnosci.
 
-# PCM z discorda: 48 kHz, stereo, 16 bit
-_SAMPLE_RATE = 48000
-_BYTES_PER_SECOND = _SAMPLE_RATE * 2 * 2
+_BYTES_PER_SECOND = SAMPLE_RATE * 2 * 2
 # po tylu sekundach ciszy wypowiedz sie konczy
 _SILENCE_AFTER = 0.8
 # krotsze wypowiedzi (chrzakniecie, klik) nie ida do rozpoznawania mowy
@@ -45,45 +39,8 @@ _MIN_SPEECH = 0.6
 _MAX_SPEECH = 15.0
 # glosnosc probki (int16), ponizej ktorej to cisza albo szum
 _LOUD = 600
-# podpowiedz dla whispera, zeby imie bota zapisywal zawsze tak samo
-STT_PROMPT = "Cipereusz, cipek, cipuś."
-
-# bot odpowiada na glos tylko, gdy ktos zwraca sie do niego po imieniu (w dowolnej odmianie)
-_BOT_NAME_RE = re.compile(r"\b(?:c[iy]pereusz\w*|cipek|cipku|cipkiem|cipkowi|cipus\w*)\b")
-
-
-def _normalize(text: str) -> str:
-    text = text.lower().strip()
-    text = "".join(ch for ch in unicodedata.normalize("NFKD", text) if not unicodedata.combining(ch))
-    return text
-
-
-def addresses_bot(text: str) -> bool:
-    """Czy ktos mowi/pisze do bota: cipereusz, cipereuszu, cipek, cipku, cipus, cipusiu..."""
-    return bool(text) and _BOT_NAME_RE.search(_normalize(text)) is not None
-
-
-def _samples(pcm: bytes) -> array:
-    samples = array("h")
-    samples.frombytes(pcm[: len(pcm) - len(pcm) % 2])
-    return samples
-
-
-def _peak(pcm: bytes) -> int:
-    samples = _samples(pcm)
-    return max(max(samples), -min(samples)) if samples else 0
-
-
-def to_wav(pcm: bytes) -> bytes:
-    """PCM z discorda -> wav mono (jeden kanal wystarczy i plik jest o polowe mniejszy)."""
-    mono = _samples(pcm[: len(pcm) - len(pcm) % 4])[::2]
-    buffer = io.BytesIO()
-    with wave.open(buffer, "wb") as wav:
-        wav.setnchannels(1)
-        wav.setsampwidth(2)
-        wav.setframerate(_SAMPLE_RATE)
-        wav.writeframes(mono.tobytes())
-    return buffer.getvalue()
+# ile wypowiedzi moze czekac na rozpoznanie; reszta przepada, zeby bot nie odpowiadal z opoznieniem
+_MAX_WAITING = 3
 
 
 @dataclass(slots=True)
@@ -108,11 +65,11 @@ class SpeechCollector:
 
     def feed(self, user: Any, pcm: bytes, now: float) -> None:
         seconds = len(pcm) / _BYTES_PER_SECOND
-        peak = _peak(pcm)
-        loud = peak >= _LOUD
+        level = peak(pcm)
+        loud = level >= _LOUD
         with self._lock:
             self.received += seconds
-            if peak == 0:
+            if level == 0:
                 self.silent += seconds
             speech = self._speech.get(user.id)
             if speech is None:
@@ -177,7 +134,7 @@ class VoiceSession:
         self.collector = SpeechCollector()
         self.busy = False
         self._listen_task: asyncio.Task | None = None
-        self._stt = asyncio.Semaphore(2)
+        self._waiting = 0
         self._warned = False
 
     @property
@@ -203,6 +160,7 @@ class VoiceSession:
                 log.exception("voice: nie udalo sie wlaczyc nasluchiwania, zostaje tylko mowienie")
             else:
                 self._listen_task = asyncio.create_task(self._listen_loop())
+                asyncio.create_task(self.bot.stt.warm_up())
 
     async def disconnect(self) -> None:
         if self._listen_task is not None:
@@ -237,22 +195,18 @@ class VoiceSession:
 
     async def handle_speech(self, user: Any, pcm: bytes) -> None:
         """Rozpoznaje wypowiedz i odpowiada, jesli byla do bota."""
-        async with self._stt:
-            if self.busy:
-                return
-            try:
-                text = await self.bot.llm.transcribe_audio(
-                    to_wav(pcm), filename="mowa.wav", language=self.config.voice_stt_language or None,
-                    prompt=STT_PROMPT,
-                )
-            except Exception:
-                log.warning("voice: rozpoznawanie mowy nieudane", exc_info=True)
-                return
-
-        # whisper potrafi w ciszy zwrocic sama podpowiedz
-        if not addresses_bot(text) or _normalize(text) == _normalize(STT_PROMPT):
+        if self.busy or self._waiting >= _MAX_WAITING:
             return
-        if self.busy:
+        self._waiting += 1
+        try:
+            text = await self.bot.stt.hear(pcm)
+        except Exception:
+            log.warning("voice: rozpoznawanie mowy nieudane", exc_info=True)
+            return
+        finally:
+            self._waiting -= 1
+
+        if not text or self.busy:
             return
         self.busy = True
         try:

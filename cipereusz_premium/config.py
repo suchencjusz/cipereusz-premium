@@ -48,6 +48,10 @@ class BotConfig:
     groq_stt_model: str
     voice_stt_language: str
     voice_listen: bool
+    voice_stt: str
+    voice_stt_local_model: str
+    voice_stt_threads: int
+    voice_stt_model_dir: str
     voice_tts_voice: str
     voice_tts_rate: str
     memory_pending_cap: int
@@ -94,6 +98,12 @@ def load_config() -> BotConfig:
     voice_tts_voice = os.getenv("VOICE_TTS_VOICE", "pl-PL-MarekNeural")
     voice_tts_rate = os.getenv("VOICE_TTS_RATE", "+0%")
 
+    database_path = os.getenv("DATABASE_PATH", "./data/cipereusz-premium.sqlite3")
+    # modele whispera obok bazy, zeby w dockerze przetrwaly przebudowe (wolumen /app/data)
+    voice_stt_model_dir = os.getenv("VOICE_STT_MODEL_DIR", "").strip() or os.path.join(
+        os.path.dirname(database_path) or ".", "whisper"
+    )
+
     memory_pending_cap = int(os.getenv("MEMORY_PENDING_CAP", "300"))
     memory_pending_cap = max(40, memory_pending_cap)
 
@@ -111,7 +121,7 @@ def load_config() -> BotConfig:
         openrouter_model=os.getenv("OPENROUTER_MODEL", "").strip(),
         openrouter_vision_model=os.getenv("OPENROUTER_VISION_MODEL", "").strip(),
         openrouter_memory_model=os.getenv("OPENROUTER_MEMORY_MODEL", "").strip(),
-        database_path=os.getenv("DATABASE_PATH", "./data/cipereusz-premium.sqlite3"),
+        database_path=database_path,
         random_reply_chance=float(os.getenv("RANDOM_REPLY_CHANCE", "0.05")),
         idle_seconds=int(os.getenv("IDLE_SECONDS", "7200")),
         memory_batch_size=int(os.getenv("MEMORY_BATCH_SIZE", "20")),
@@ -136,6 +146,10 @@ def load_config() -> BotConfig:
         groq_stt_model=groq_stt_model,
         voice_stt_language=voice_stt_language,
         voice_listen=_env_bool("VOICE_LISTEN", True),
+        voice_stt=os.getenv("VOICE_STT", "hybrid").strip().lower(),
+        voice_stt_local_model=os.getenv("VOICE_STT_LOCAL_MODEL", "base").strip(),
+        voice_stt_threads=max(1, int(os.getenv("VOICE_STT_THREADS", "2"))),
+        voice_stt_model_dir=voice_stt_model_dir,
         voice_tts_voice=voice_tts_voice,
         voice_tts_rate=voice_tts_rate,
         memory_pending_cap=memory_pending_cap,

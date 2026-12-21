@@ -13,6 +13,7 @@ dependencies = [
   # odbior glosu z szyfrowaniem DAVE: py-cord PR #3159, do czasu wydania 2.9.0
   "py-cord[voice] @ git+https://github.com/Pycord-Development/pycord@258ea2559f0355422eaec2c29b55401222fc3b7f",
   "edge-tts>=6.1.0",
+  "faster-whisper>=1.2.1",
   "groq>=0.9.0",
   "openai>=2.0.0",
   "python-dotenv>=1.0.1",

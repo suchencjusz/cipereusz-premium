@@ -49,7 +49,8 @@ from .text import (
     worth_learning,
 )
 from .tools import create_default_tools
-from .voice import VOICE_STACK_AVAILABLE, VoiceSession, addresses_bot
+from .stt import SpeechToText, addresses_bot
+from .voice import VOICE_STACK_AVAILABLE, VoiceSession
 
 log = logging.getLogger(__name__)
 
@@ -168,6 +169,7 @@ class CipekBot(bridge.Bot):
             openrouter_vision_model=config.openrouter_vision_model,
             openrouter_memory_model=config.openrouter_memory_model,
         )
+        self.stt = SpeechToText(config, self.llm)
         self.recent_messages: dict[int, deque[MessageRecord]] = defaultdict(
             lambda: deque(maxlen=self.config.memory_recent_messages)
         )

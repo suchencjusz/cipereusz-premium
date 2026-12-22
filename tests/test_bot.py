@@ -2,6 +2,7 @@ import asyncio
 import io
 import os
 import tempfile
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -223,6 +224,7 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
     async def test_openrouter_goes_first_and_groq_takes_over_on_problems(self) -> None:
         llm = self.bot.llm
         llm.openrouter, llm.openrouter_model = SimpleNamespace(), "z-ai/glm-5.3:free"
+        llm.openrouter_backup_models = ()
         calls: list[str] = []
 
         def use(result) -> None:
@@ -261,6 +263,63 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
                 self.answers = ["z groqa", "z groqa"]
                 self.assertEqual([await ask(), await ask()], ["z groqa", "z groqa"])
                 self.assertEqual(len(calls), 1)
+
+    def _crowded_openrouter(self, *results) -> list[str]:
+        """Kolejne wyniki openroutera: tekst albo naglowki odpowiedzi 429. Zwraca liste zapytanych modeli."""
+        llm = self.bot.llm
+        llm.openrouter_model = "glm:free"
+        llm.openrouter_backup_models = ("nemotron:free", "flint:free")
+        queue, calls = list(results), []
+
+        async def create(**kwargs):
+            calls.append(kwargs["model"])
+            result = queue.pop(0)
+            if isinstance(result, dict):
+                response = httpx.Response(429, headers=result, request=httpx.Request("POST", "http://x"))
+                raise openai.RateLimitError("Provider returned error", response=response, body=None)
+            message = SimpleNamespace(content=result, tool_calls=None)
+            return SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=None)
+
+        llm.openrouter = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        return calls
+
+    async def _ask(self) -> str:
+        return await self.bot.llm.generate_reply(model="qwen", system_prompt="s", user_prompt="u")
+
+    async def test_crowded_model_is_retried_once_then_backups_then_groq(self) -> None:
+        with mock.patch("cipereusz_premium.llm.asyncio.sleep", mock.AsyncMock()) as sleep, \
+                mock.patch("cipereusz_premium.llm._pause_after", return_value=0.0):
+            calls = self._crowded_openrouter({}, "za drugim razem")
+            self.assertEqual((await self._ask(), calls), ("za drugim razem", ["glm:free"] * 2))
+            self.assertEqual(sleep.await_count, 1)
+
+            calls = self._crowded_openrouter({}, {}, {}, "z flinta")
+            self.assertEqual((await self._ask(), calls), ("z flinta", ["glm:free"] * 2 + ["nemotron:free", "flint:free"]))
+
+            calls = self._crowded_openrouter({}, {}, {}, {})
+            self.answers = ["z groqa"]
+            self.assertEqual((await self._ask(), len(calls)), ("z groqa", 4))
+
+    async def test_long_pause_goes_straight_to_backup(self) -> None:
+        calls = self._crowded_openrouter({"retry-after": "40"}, "z nemotrona", "z nemotrona")
+        self.assertEqual([await self._ask(), await self._ask()], ["z nemotrona"] * 2)
+        self.assertEqual(calls, ["glm:free", "nemotron:free", "nemotron:free"])
+
+    async def test_account_limit_skips_all_free_models(self) -> None:
+        reset = str(int((time.time() + 30) * 1000))
+        calls = self._crowded_openrouter({"x-ratelimit-reset": reset})
+        self.answers = ["z groqa", "z groqa"]
+        self.assertEqual([await self._ask(), await self._ask()], ["z groqa"] * 2)
+        self.assertEqual(calls, ["glm:free"])
+        self.assertTrue(self.bot.llm._available("z-ai/glm-5.3"))
+
+    async def test_says_so_when_every_model_is_limited(self) -> None:
+        response = httpx.Response(429, request=httpx.Request("POST", "http://x"))
+        channel = FakeChannel(5)
+        with mock.patch.object(self.bot.llm, "generate_reply", side_effect=RateLimitError("limit", response=response, body=None)):
+            await self.bot.on_message(make_message(1, ZENOBI, "co tam", channel, mentions=[BOT]))
+        self.assertEqual(len(channel.sent), 1)
+        self.assertIn("za minutę", channel.sent[0])
 
     async def test_openrouter_model_that_must_reason_is_asked_again_once(self) -> None:
         llm = self.bot.llm
@@ -595,6 +654,19 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         await self.bot.on_message(make_message(2, ZENOBI, "fajny ten mem", channel, mentions=[BOT]))
         self.assertEqual((channel.sent[-1], len(channel.files)), ("no śmieszny", 1))
         self.assertNotIn("make_meme", str(self.requests[-1].get("tools")))
+
+    async def test_meme_request_with_empty_archive_uses_kranus(self) -> None:
+        await self._open_gallery()
+        channel = FakeChannel(5)
+        buffer = io.BytesIO()
+        frames = [Image.new("RGB", (60, 40), color) for color in ("red", "blue")]
+        frames[0].save(buffer, "GIF", save_all=True, append_images=frames[1:], duration=80)
+        self.answers = [("make_meme", '{"image_id":0,"text":"nocna zmiana"}'), "masz"]
+        with mock.patch.object(self.bot, "_pick_image_url", mock.AsyncMock(return_value="https://kranus.pro/fotki/1.gif")), \
+                mock.patch.object(self.bot, "_fetch_image_bytes", mock.AsyncMock(return_value=buffer.getvalue())):
+            await self.bot.on_message(make_message(1, ZENOBI, "dawaj kurwa mema", channel, mentions=[BOT]))
+        self.assertEqual((channel.sent, channel.files[0].filename), (["masz"], "mem.gif"))
+        self.assertEqual(self.requests[0]["messages"][-1]["content"][1]["type"], "image_url")
 
     async def test_random_ping_can_be_a_meme(self) -> None:
         await self._open_gallery()

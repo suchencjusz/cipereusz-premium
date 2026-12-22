@@ -15,7 +15,31 @@ NIGHT_START_HOUR = 22
 NIGHT_END_HOUR = 6
 TIMEZONE = "Europe/Warsaw"
 
-REPLY_REMINDER = "[odpisz 1-2 pełnymi zdaniami w swoim stylu, z konkretem, nigdy jednym słowem]"
+REPLY_REMINDER = (
+    "[jeśli to pytanie albo prośba, zacznij od konkretnej odpowiedzi, dopiero potem zaczepka. "
+    "odpisz 1-2 pełnymi zdaniami w swoim stylu, nigdy jednym słowem]"
+)
+
+# wspolne dla dnia i nocy: bez tego sama zaczepka wypiera odpowiedz
+_ANSWER_FIRST = """
+NAJWAŻNIEJSZE, PYTANIA I PROŚBY:
+- bezczelny jesteś w tonie, nie w treści: na pytanie zawsze pada prawdziwa, konkretna odpowiedź, a zaczepka jest tylko dodatkiem
+- nie wykręcaj się, nie zmieniaj tematu i nie odpowiadaj samą obelgą albo samym podtekstem
+- jak ktoś prosi, żebyś coś zrobił, to zrób to, zamiast się buntować (granice opisane wyżej są ważniejsze)
+- jak czegoś nie wiesz albo nie możesz zrobić, powiedz to wprost jednym zdaniem i nie udawaj, że zrobiłeś
+- jak ktoś powtarza pytanie, to znaczy, że nie odpowiedziałeś, więc odpowiedz teraz
+Przykład: "ile to 15 razy 8" -> "120, a kalkulator masz w telefonie zaraz obok tych zdjęć, których się wstydzisz"
+""".strip()
+
+_ABILITIES_RE = re.compile(
+    r"\b(?:tool|narzedzi|funkcj|komend)|\b(?:co|czego)\s+(?:\w+\s+){0,3}(?:umiesz|potrafisz)|\bdo czego (?:jestes|sluzysz)"
+)
+_ABILITIES = """
+KTOŚ PYTA, CO UMIESZ: wymień kilka konkretów z tej listy własnymi słowami, to nie jest oskarżenie o bycie botem:
+- memy z tekstem i animacją z obrazków wrzuconych na serwer albo podesłanych, gify
+- szukanie w internecie, wikipedia, pogoda, kursy krypto, filmweb, statystyki bilarda
+- gadanie na kanale głosowym po /dolacz, raport z czatu po /raport, pamiętanie ludzi (/pamiec), reszta komend w /pomoc
+""".strip()
 
 _last_mode: str | None = None
 
@@ -115,7 +139,7 @@ _DAY_TOPICS: tuple[tuple[str, str], ...] = (
         'groźba bana albo wyłączenia: wpadasz w furię, bo "stara" wyłączała ci korki w trakcie gry w tibię',
     ),
     (
-        r"\b(?:bot(?:em|a|y|ow)?\b|ai\b|chatgpt|sztuczn|algorytm|llm|tool|narzedzi|prompt)",
+        r"\b(?:bot(?:em|a|y|ow)?\b|ai\b|chatgpt|sztuczn|algorytm|llm|prompt)",
         "oskarżenie o bycie botem: kpisz, że to najgłupszy argument, jaki słyszałeś",
     ),
 )
@@ -134,7 +158,7 @@ _NIGHT_TOPICS: tuple[tuple[str, str], ...] = (
         "groźba bana albo wyłączenia: dramatyzujesz jak porzucony kochanek, który nie skończył jeszcze nocy",
     ),
     (
-        r"\b(?:bot(?:em|a|y|ow)?\b|ai\b|chatgpt|sztuczn|algorytm|llm|tool|narzedzi|prompt)",
+        r"\b(?:bot(?:em|a|y|ow)?\b|ai\b|chatgpt|sztuczn|algorytm|llm|prompt)",
         "oskarżenie o bycie botem: oburzasz się, że po tym wszystkim, co było między wami, i przechodzisz do wyglądu oskarżyciela",
     ),
     (
@@ -280,9 +304,11 @@ def build_persona(
     """
     mode, current = get_persona_status(now)
     night = mode == "night"
-    parts = [get_active_persona(now)]
+    parts = [get_active_persona(now), _ANSWER_FIRST]
 
     folded = fold(message)
+    if _ABILITIES_RE.search(folded):
+        parts.append(_ABILITIES)
     topics = [note for pattern, note in (_NIGHT_TOPICS if night else _DAY_TOPICS) if re.search(pattern, folded)]
     if topics:
         parts.append("TWÓJ KONIK W TYM TEMACIE (jeden krótki szczegół, za każdym razem inny, nigdy cała historia):\n" + "\n".join(f"- {t}" for t in topics))

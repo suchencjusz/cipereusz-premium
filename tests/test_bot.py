@@ -16,11 +16,12 @@ try:
     from groq import RateLimitError
     from PIL import Image
 
-    from cipereusz_premium.bot import CipekBot
+    from cipereusz_premium.bot import _MEME_REQUEST_RE, _NO_MEME_RE, CipekBot
     from cipereusz_premium.config import load_config
     from cipereusz_premium.llm import _must_reason
     from cipereusz_premium.memory import MessageRecord
     from cipereusz_premium.persona import REPLY_REMINDER
+    from cipereusz_premium.text import fold
 except ImportError as exc:
     raise unittest.SkipTest(f"brak zaleznosci: {exc}")
 
@@ -652,8 +653,9 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
 
         self.answers = ["no śmieszny"]
         await self.bot.on_message(make_message(2, ZENOBI, "fajny ten mem", channel, mentions=[BOT]))
+        # sama wzmianka: narzedzie jest, ale mema na sile nie ma
         self.assertEqual((channel.sent[-1], len(channel.files)), ("no śmieszny", 1))
-        self.assertNotIn("make_meme", str(self.requests[-1].get("tools")))
+        self.assertIn("make_meme", str(self.requests[-1].get("tools")))
 
     async def test_meme_request_with_empty_archive_uses_kranus(self) -> None:
         await self._open_gallery()
@@ -667,6 +669,33 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
             await self.bot.on_message(make_message(1, ZENOBI, "dawaj kurwa mema", channel, mentions=[BOT]))
         self.assertEqual((channel.sent, channel.files[0].filename), (["masz"], "mem.gif"))
         self.assertEqual(self.requests[0]["messages"][-1]["content"][1]["type"], "image_url")
+
+    def test_meme_requests_are_recognized(self) -> None:
+        cases = {
+            True: ("zrób meme", "zrob nowy obrazek", "zrób memka", "jeszcze jednego mema", "chce mema", "przerób to zdjęcie",
+                   "nowego mema", "wygeneruj obrazek", "mema poproszę", "animuj to", "dawaj kurwa mema", "zrob z tego gifa"),
+            False: ("fajny ten mem", "kto zrobił tego mema", "co robisz", "nie chce mema", "nie rób mema", "wrzuć gifa",
+                    "wyślij obrazek", "jeszcze nie widziałem w życiu tego mema", "zrób raport", "memory leak"),
+        }
+        for expected, texts in cases.items():
+            for text in texts:
+                with self.subTest(text=text):
+                    asked = bool(_MEME_REQUEST_RE.search(fold(text))) and not _NO_MEME_RE.search(fold(text))
+                    self.assertEqual(asked, expected)
+
+    async def test_describing_takes_a_break_after_failure(self) -> None:
+        await self._open_gallery()
+        channel = FakeChannel(5)
+        for index, color in enumerate(("red", "blue", "green")):
+            await self.bot._archive_images(self._picture_message(index, ZENOBI, "", channel, color))
+        with mock.patch.object(self.bot.llm, "describe_image", mock.AsyncMock(return_value="")) as describe:
+            await self.bot.describe_images.coro(self.bot)
+            await self.bot.describe_images.coro(self.bot)
+            self.assertEqual(describe.await_count, 1)
+            self.bot._describe_after = 0
+            describe.return_value = "opis"
+            await self.bot.describe_images.coro(self.bot)
+        self.assertEqual(await self.bot.gallery.count(), (3, 2))
 
     async def test_meme_request_says_why_it_is_impossible(self) -> None:
         channel = FakeChannel(5)

@@ -138,11 +138,9 @@ def load_config() -> BotConfig:
         openrouter_model=os.getenv("OPENROUTER_MODEL", "").strip(),
         openrouter_vision_model=os.getenv("OPENROUTER_VISION_MODEL", "").strip(),
         openrouter_memory_model=os.getenv("OPENROUTER_MEMORY_MODEL", "").strip(),
-        openrouter_backup_models=_env_list(
-            "OPENROUTER_BACKUP_MODELS", "nvidia/nemotron-3-ultra-550b-a55b:free,recursive/flint-v1.1:free"
-        ),
+        openrouter_backup_models=_env_list("OPENROUTER_BACKUP_MODELS", ""),
         openrouter_vision_backup_models=_env_list(
-            "OPENROUTER_VISION_BACKUP_MODELS", "google/gemma-4-26b-a4b-it:free,particle-ai/particle-1:free"
+            "OPENROUTER_VISION_BACKUP_MODELS", "google/gemma-4-26b-a4b-it:free"
         ),
         database_path=database_path,
         random_reply_chance=float(os.getenv("RANDOM_REPLY_CHANCE", "0.05")),

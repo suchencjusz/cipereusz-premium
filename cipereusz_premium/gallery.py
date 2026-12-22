@@ -19,8 +19,8 @@ from .text import content_words, count_shared, fold, mentions_name
 log = logging.getLogger(__name__)
 
 # nieudany opis (np. wyczerpany limit) wraca po kilku godzinach, ale nie w nieskonczonosc
-_MAX_TRIES = 10
-_RETRY_HOURS = 6
+_MAX_TRIES = 30
+_RETRY_HOURS = 2
 # ten sam obrazek nie wraca w memie przez tyle dni
 _REST_DAYS = 7
 # z ilu najnowszych obrazkow serwera wybiera

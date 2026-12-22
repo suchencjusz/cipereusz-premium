@@ -109,9 +109,20 @@ _HIT_MAX_CHARS = 250
 _EMPTY_REPLY = "no i sie zesralo"
 _BUSY_REPLY = "za dużo was naraz i zabrakło mi tchu, zapytaj jeszcze raz za minutę"
 # prosba o mema, a nie samo slowo "mem" w rozmowie
+_MEME_WORD = r"\bmem(?:a|y|e|em|ow|k\w*|ik\w*|esk\w*)?\b"
+_MAKE = r"\b(?:zrob(?:cie|ze)?|rob|przerob(?:cie|ze)?|stworz\w*|(?:wy)?generuj\w*|narysuj\w*|machnij\w*)\b"
 _MEME_REQUEST_RE = re.compile(
-    r"\b(?:zrob|rob|przerob|stworz|wygeneruj|generuj|daj|dawaj|wrzuc|wyslij|poka|zapodaj|machnij)\w*\b.{0,40}\bmem(?:a|y|ik\w*|em|ow)?\b"
+    rf"(?:{_MAKE}|\b(?:daj|dawaj|wrzuc|wyslij|poka[zj]?|zapodaj|chce|chcemy|poprosz\w*|prosze)\b).{{0,40}}{_MEME_WORD}"
+    rf"|\b(?:jeszcze|kolejn\w+|nastepn\w+|nowego|nowe)\b.{{0,12}}{_MEME_WORD}"
+    rf"|{_MEME_WORD}.{{0,15}}\bpro(?:sze|sz\w*)\b|{_MEME_WORD}.{{0,5}}\bpoprosz"
+    rf"|{_MAKE}.{{0,40}}\b(?:obraz|zdjec|fotk|grafik|gif|animacj)"
+    r"|\b(?:za)?animuj\b"
 )
+_NO_MEME_RE = re.compile(r"\bnie\s+(?:chc|rob|zrob|wysyl|wrzuc|dawaj|przerab)")
+# przy tych slowach model dostaje narzedzie, ale sam decyduje, czy go uzyc
+_MEME_TOPIC_RE = re.compile(r"\b(?:mem(?!or|bran)|obraz(?:ek|k)|zdjec|fotk|gif)")
+# po nieudanym opisie obrazka tyle sekund przerwy, zeby nie palic limitu na zapchany model
+_DESCRIBE_BREAK = 600
 _ARCHIVE_MAX_BYTES = 25 * 1024 * 1024
 _FONT_LIST = ", ".join(f"{name} ({mood})" for name, (_file, mood) in FONTS.items())
 
@@ -183,6 +194,7 @@ class CipekBot(bridge.Bot):
         self.memory = MemoryStore(config.database_path)
         self.gallery = Gallery(self.memory, config.images_dir, config.images_max_bytes)
         self._archive_tasks: set[asyncio.Task] = set()
+        self._describe_after = 0.0
         self._archive_slots = asyncio.Semaphore(2)
         self.tools = create_default_tools()
         self.llm = GroqService(
@@ -1046,13 +1058,16 @@ class CipekBot(bridge.Bot):
         history = build_history(turns)
 
         context = ToolContext(guild_id=guild_id, channel_id=channel.id, target_user_id=target_id)
-        meme_asked = bool(_MEME_REQUEST_RE.search(fold(message_text)))
+        folded = fold(message_text)
+        meme_asked = bool(_MEME_REQUEST_RE.search(folded)) and not _NO_MEME_RE.search(folded)
         blocked = self._meme_blocked(channel)
         if meme_asked and blocked:
             # bez modelu, bo ten potrafi napisac "masz", choc nic nie wyslal
             log.warning("memy: prosba o mema odrzucona: %s", blocked)
             return Draft(text=blocked)
-        if message_text and not blocked and (meme_asked or random.random() < self.config.meme_reply_chance):
+        if message_text and not blocked and (
+            meme_asked or _MEME_TOPIC_RE.search(folded) or random.random() < self.config.meme_reply_chance
+        ):
             context.chat_image = image_bytes
             named = [str(user_id) for user_id in mentioned or []] + await self.memory.find_people(message_text)
             context.pictures = {
@@ -1072,6 +1087,10 @@ class CipekBot(bridge.Bot):
         if context.pictures or context.chat_image is not None:
             if meme_asked:
                 tools = [schema for schema in tools if schema["function"]["name"] != "send_image"]
+            log.info(
+                "memy: narzedzie dla modelu, prosba=%s z_archiwum=%d z_rozmowy=%s",
+                meme_asked, len(context.pictures), context.chat_image is not None,
+            )
             tools = [*tools, self.tools.schema("make_meme")]
             system_prompt += "\n\n" + self._meme_section(context, meme_asked)
         token = _tool_context.set(context)
@@ -1108,7 +1127,7 @@ class CipekBot(bridge.Bot):
         ):
             # model zamiast uzyc narzedzia sam napisal tekst, wiec to on trafia na mema
             image_id = 0 if context.chat_image is not None else next(iter(context.pictures))
-            if await self._render_into(context, image_id, text, DEFAULT_FONT, "brak"):
+            if await self._render_into(context, image_id, text, DEFAULT_FONT, "zoom" if "anim" in folded else "brak"):
                 text = ""
         if context.meme_picture_id:
             await self.gallery.mark_used(context.meme_picture_id)
@@ -1324,6 +1343,8 @@ class CipekBot(bridge.Bot):
     @tasks.loop(seconds=60)
     async def describe_images(self) -> None:
         """Po kilka na minute, zeby nie zapchac darmowego modelu."""
+        if time.monotonic() < self._describe_after:
+            return
         try:
             for picture in await self.gallery.undescribed(self.config.image_describe_daily, limit=6):
                 if not self.llm.can_describe:
@@ -1335,7 +1356,11 @@ class CipekBot(bridge.Bot):
                     description = ""
                 else:
                     description = await self.llm.describe_image(jpeg)
+                    if not description:
+                        self._describe_after = time.monotonic() + _DESCRIBE_BREAK
                 await self.gallery.save_description(picture.id, description)
+                if time.monotonic() < self._describe_after:
+                    return
         except Exception:
             log.exception("obrazki: opisywanie nieudane")
 
@@ -1422,6 +1447,7 @@ class CipekBot(bridge.Bot):
             log.warning("memy: nie udalo sie zlozyc mema", exc_info=True)
             return False
         context.meme_picture_id = picture.id if picture is not None else 0
+        log.info("memy: zlozony %s, %d KB, obrazek=%d", context.meme[1], len(context.meme[0]) // 1024, image_id)
         return True
 
     async def _send_random_meme(self, channel: Any, guild_id: int, user_id: int, name: str) -> bool:

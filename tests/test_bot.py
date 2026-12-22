@@ -668,6 +668,35 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((channel.sent, channel.files[0].filename), (["masz"], "mem.gif"))
         self.assertEqual(self.requests[0]["messages"][-1]["content"][1]["type"], "image_url")
 
+    async def test_meme_request_says_why_it_is_impossible(self) -> None:
+        channel = FakeChannel(5)
+        await self.bot.on_message(make_message(1, ZENOBI, "zrob mema", channel, mentions=[BOT]))
+        self.assertIn("MEMES_ENABLED", channel.sent[-1])
+
+        await self._open_gallery()
+        channel.guild.me = channel.guild.me or BOT
+        channel.permissions_for = lambda _who: SimpleNamespace(send_messages=True, attach_files=False, view_channel=True)
+        await self.bot.on_message(self._picture_message(2, ZENOBI, "zrob mema", channel, mentions=[BOT]))
+        self.assertIn("załączanie plików", channel.sent[-1])
+
+        channel = FakeChannel(6)
+        with mock.patch.object(self.bot, "_pick_image_url", mock.AsyncMock(return_value="")), \
+                mock.patch.object(self.bot.gallery, "find", mock.AsyncMock(return_value=[])):
+            await self.bot.on_message(make_message(3, ZENOBI, "zrob mema", channel, mentions=[BOT]))
+        self.assertIn("wrzuć jakiś obrazek", channel.sent[-1])
+        self.assertEqual((self.requests, channel.files), ([], []))
+
+    async def test_slow_openrouter_answer_is_cut_off(self) -> None:
+        self._crowded_openrouter()
+
+        async def create(**_kwargs):
+            await asyncio.sleep(30)
+
+        self.bot.llm.openrouter.chat.completions.create = create
+        self.answers = ["z groqa"]
+        with mock.patch("cipereusz_premium.llm._OPENROUTER_TIMEOUT", 0.05):
+            self.assertEqual(await asyncio.wait_for(self._ask(), 5), "z groqa")
+
     async def test_random_ping_can_be_a_meme(self) -> None:
         await self._open_gallery()
         self.bot.config.meme_random_chance = 1

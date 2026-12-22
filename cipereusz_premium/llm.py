@@ -221,7 +221,7 @@ class GroqService:
     def _pause(self, model: str, exc: Exception) -> float:
         seconds = _pause_after(exc)
         self._paused_until[model] = time.monotonic() + seconds
-        log.warning("model %s odpada na %.0fs, biore nastepny: %s", model, seconds, str(exc)[:300])
+        log.warning("model %s odpada na %.0fs, biore nastepny: %s", model, seconds, str(exc)[:300] or type(exc).__name__)
         return seconds
 
     def _free_models(self, model: str, *, vision: bool = False) -> list[str]:
@@ -246,7 +246,9 @@ class GroqService:
             retry = model == free_model
             while self._available(model) and time.monotonic() < deadline:
                 try:
-                    return await ask_openrouter(client, model, max_tokens, **kwargs), model
+                    # timeout klienta liczy tylko cisze na laczu, a zapchany model potrafi saczyc odpowiedz minutami
+                    async with asyncio.timeout(deadline - time.monotonic()):
+                        return await ask_openrouter(client, model, max_tokens, **kwargs), model
                 except Exception as exc:  # cokolwiek sie stanie, zostaje groq
                     seconds = self._pause(model, exc)
                     account_seconds = _account_pause(exc)

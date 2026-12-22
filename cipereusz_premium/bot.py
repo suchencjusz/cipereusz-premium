@@ -648,9 +648,11 @@ class CipekBot(bridge.Bot):
                     return "bad_url"
             else:
                 url = await self._pick_image_url(context.guild_id, source=source)
+                if not url and source == "recent":
+                    url = await self._pick_image_url(context.guild_id, source="kranus")
 
             if not url:
-                return "no_image"
+                return "nie ma zadnego obrazka i nic sie nie wysle, powiedz to wprost"
 
             context.image_url = url
             return "ok, obrazek doklei sie sam, teraz napisz krotki podpis bez linku"
@@ -1045,9 +1047,12 @@ class CipekBot(bridge.Bot):
 
         context = ToolContext(guild_id=guild_id, channel_id=channel.id, target_user_id=target_id)
         meme_asked = bool(_MEME_REQUEST_RE.search(fold(message_text)))
-        if message_text and self.gallery.is_open and (
-            meme_asked or random.random() < self.config.meme_reply_chance
-        ):
+        blocked = self._meme_blocked(channel)
+        if meme_asked and blocked:
+            # bez modelu, bo ten potrafi napisac "masz", choc nic nie wyslal
+            log.warning("memy: prosba o mema odrzucona: %s", blocked)
+            return Draft(text=blocked)
+        if message_text and not blocked and (meme_asked or random.random() < self.config.meme_reply_chance):
             context.chat_image = image_bytes
             named = [str(user_id) for user_id in mentioned or []] + await self.memory.find_people(message_text)
             context.pictures = {
@@ -1061,6 +1066,9 @@ class CipekBot(bridge.Bot):
                 # puste archiwum: mem na gifie z kranusa, ktory model tez musi zobaczyc
                 context.chat_image, image_bytes = await self._kranus_picture(channel)
                 context.chat_image_note = "obrazek, który widzisz, sam go wybrałeś, rozmówca go nie wysłał"
+                if context.chat_image is None:
+                    log.warning("memy: prosba o mema, ale archiwum puste i kranus nie odpowiada")
+                    return Draft(text="nie mam z czego zrobić mema, wrzuć jakiś obrazek i poproś jeszcze raz")
         if context.pictures or context.chat_image is not None:
             if meme_asked:
                 tools = [schema for schema in tools if schema["function"]["name"] != "send_image"]
@@ -1354,14 +1362,23 @@ class CipekBot(bridge.Bot):
             if channel.permissions_for(viewer).view_channel
         )
 
+    def _meme_blocked(self, channel: Any) -> str:
+        """Dlaczego na tym kanale nie da sie wyslac mema; pusty tekst, gdy sie da."""
+        guild = getattr(channel, "guild", None)
+        if guild is None:
+            return "memy robię tylko na serwerze, nie na privie"
+        if not self.gallery.is_open:
+            return "memy są wyłączone w ustawieniach (MEMES_ENABLED)"
+        if guild.me is not None and not channel.permissions_for(guild.me).attach_files:
+            return "mema bym zrobił, ale nie mam na tym kanale uprawnienia \"załączanie plików\", niech admin mi je włączy"
+        return ""
+
     async def _meme_pictures(
         self, channel: Any, people: list[str], topic: str, *, limit: int, rested: bool = False
     ) -> list[Picture]:
-        guild = getattr(channel, "guild", None)
-        if guild is None or not self.gallery.is_open:
+        if self._meme_blocked(channel):
             return []
-        if guild.me is not None and not channel.permissions_for(guild.me).attach_files:
-            return []
+        guild = channel.guild
         found: list[Picture] = []
         for picture in await self.gallery.find(guild.id, people, topic, rested=rested):
             if self._can_show(picture, channel):
@@ -1372,11 +1389,8 @@ class CipekBot(bridge.Bot):
 
     async def _kranus_picture(self, channel: Any) -> tuple[bytes | None, bytes | None]:
         """Losowy gif z kranusa i jego pierwsza klatka dla modelu; (None, None), gdy sie nie da."""
-        guild = getattr(channel, "guild", None)
-        if guild is None or (guild.me is not None and not channel.permissions_for(guild.me).attach_files):
-            return None, None
         for _ in range(3):
-            data = await self._fetch_image_bytes(await self._pick_image_url(guild.id, source="kranus"))
+            data = await self._fetch_image_bytes(await self._pick_image_url(channel.guild.id, source="kranus"))
             if data is None:
                 continue
             try:

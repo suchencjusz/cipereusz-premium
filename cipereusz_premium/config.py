@@ -43,6 +43,12 @@ class BotConfig:
     random_image_chance: float
     recent_images_max: int
     max_image_bytes: int
+    memes_enabled: bool
+    meme_reply_chance: float
+    meme_random_chance: float
+    image_describe_daily: int
+    images_max_bytes: int
+    images_dir: str
     voice_enabled: bool
     voice_admin_only: bool
     groq_stt_model: str
@@ -104,6 +110,10 @@ def load_config() -> BotConfig:
         os.path.dirname(database_path) or ".", "whisper"
     )
 
+    images_dir = os.getenv("IMAGES_DIR", "").strip() or os.path.join(
+        os.path.dirname(database_path) or ".", "obrazki"
+    )
+
     memory_pending_cap = int(os.getenv("MEMORY_PENDING_CAP", "300"))
     memory_pending_cap = max(40, memory_pending_cap)
 
@@ -141,6 +151,12 @@ def load_config() -> BotConfig:
         random_image_chance=random_image_chance,
         recent_images_max=recent_images_max,
         max_image_bytes=max_image_bytes,
+        memes_enabled=_env_bool("MEMES_ENABLED", True),
+        meme_reply_chance=max(0.0, min(1.0, float(os.getenv("MEME_REPLY_CHANCE", "0.1")))),
+        meme_random_chance=max(0.0, min(1.0, float(os.getenv("MEME_RANDOM_CHANCE", "0.3")))),
+        image_describe_daily=max(0, int(os.getenv("IMAGE_DESCRIBE_DAILY", "400"))),
+        images_max_bytes=max(50, int(os.getenv("IMAGES_MAX_MB", "5000"))) * 1024 * 1024,
+        images_dir=images_dir,
         voice_enabled=voice_enabled,
         voice_admin_only=voice_admin_only,
         groq_stt_model=groq_stt_model,

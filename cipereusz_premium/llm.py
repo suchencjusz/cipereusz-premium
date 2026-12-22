@@ -38,6 +38,8 @@ _TOOLS_HINT = "Masz narzędzia. Użyj ich zamiast zgadywać fakty, a wynik podaj
 OPENROUTER_URL = "https://openrouter.ai/api/v1"
 # darmowe modele bywaja zapchane, wtedy szybciej odpowie groq
 _OPENROUTER_TIMEOUT = 25.0
+# raport i nauka pamieci pisza dlugie odpowiedzi, a na rozmowe nikt tu nie czeka
+_SLOW_TIMEOUT = 90.0
 
 
 class EmptyResponseError(Exception):
@@ -99,6 +101,26 @@ def groq_options(model: str, max_tokens: int) -> dict[str, Any]:
     return {"max_tokens": max_tokens}
 
 
+# raport: najpierw caly log, potem coraz krotsze koncowki, gdy model ma za maly limit tokenow
+_REPORT_SIZES = (12000, 7000, 4000)
+_REPORT_MAX_TOKENS = 2500
+# za maly limit ucina json w polowie i cala partia wiadomosci przepada
+_MEMORY_MAX_TOKENS = 2000
+_DESCRIBE_PROMPT = (
+    "Opisz obrazek jednym zdaniem po polsku, najwyżej 25 słów: kto lub co na nim jest i co się dzieje. "
+    "Jeśli jest na nim napis, przepisz go dosłownie w cudzysłowie. Nie zgaduj, kim są prawdziwe osoby. "
+    "Napisz sam opis."
+)
+
+
+def _too_large(exc: Exception) -> bool:
+    """Zapytanie przekracza limit tokenow modelu (na minute albo kontekstu)."""
+    if getattr(exc, "status_code", None) == 413:
+        return True
+    text = str(exc).lower()
+    return any(hint in text for hint in ("too large", "context length", "context_length", "reduce the length"))
+
+
 def _pause_after(exc: Exception) -> float:
     """Na ile sekund odpuscic model po bledzie."""
     status = getattr(exc, "status_code", None)
@@ -144,6 +166,7 @@ class GroqService:
         openrouter_key: str = "",
         openrouter_model: str = "",
         openrouter_vision_model: str = "",
+        openrouter_memory_model: str = "",
     ) -> None:
         self.client = AsyncGroq(api_key=api_key, timeout=None)
         self.chat_model = chat_model
@@ -154,6 +177,7 @@ class GroqService:
         self.openrouter = openrouter_client(openrouter_key) if openrouter_key else None
         self.openrouter_model = openrouter_model
         self.openrouter_vision_model = openrouter_vision_model
+        self.openrouter_memory_model = openrouter_memory_model or openrouter_model
         self._paused_until: dict[str, float] = {}
         self.tools = tools
         self.stats = ApiStats()
@@ -178,16 +202,33 @@ class GroqService:
         self._paused_until[model] = time.monotonic() + seconds
         log.warning("model %s odpada na %.0fs, biore nastepny: %s", model, seconds, str(exc)[:300])
 
+    async def _ask_free(
+        self, free_model: str, max_tokens: int, timeout: float | None = None, **kwargs: Any
+    ) -> Any | None:
+        """Pyta openroutera; przy jakimkolwiek bledzie odpuszcza model na chwile i zwraca None."""
+        if self.openrouter is None or not free_model or not self._available(free_model):
+            return None
+        client = self.openrouter if timeout is None else self.openrouter.with_options(timeout=timeout)
+        try:
+            return await ask_openrouter(client, free_model, max_tokens, **kwargs)
+        except Exception as exc:  # cokolwiek sie stanie, zostaje groq
+            self._pause(free_model, exc)
+            return None
+
     async def _create(
-        self, model: str, max_tokens: int, *, vision: bool = False, **kwargs: Any
+        self,
+        model: str,
+        max_tokens: int,
+        *,
+        vision: bool = False,
+        openrouter_timeout: float | None = None,
+        **kwargs: Any,
     ) -> tuple[Any, str]:
         """Kolejno: openrouter, model groqa, zapasowy model groqa. Zwraca odpowiedz i nazwe modelu."""
         free_model = self.openrouter_vision_model if vision else self.openrouter_model
-        if self.openrouter is not None and free_model and self._available(free_model):
-            try:
-                return await ask_openrouter(self.openrouter, free_model, max_tokens, **kwargs), free_model
-            except Exception as exc:  # cokolwiek sie stanie, zostaje groq
-                self._pause(free_model, exc)
+        response = await self._ask_free(free_model, max_tokens, openrouter_timeout, **kwargs)
+        if response is not None:
+            return response, free_model
 
         # zapasowy model nie widzi obrazkow; limity sa osobne dla kazdego modelu
         fallback = self.fallback_model if not vision and self.fallback_model != model else ""
@@ -360,105 +401,162 @@ class GroqService:
             tools=tools,
         )
 
-    async def generate_report(self, transcript: str) -> str:
-        """Generuje raport z aktywnosci serwera w stylu ASD-STE100.
+    @property
+    def can_describe(self) -> bool:
+        """Czy model od opisow nie odpoczywa akurat po bledzie albo limicie."""
+        use_free = self.openrouter is not None and self.openrouter_vision_model
+        return self._available(self.openrouter_vision_model if use_free else self.vision_model)
 
-        Uzywa wyzszego max_tokens niz zwykle odpowiedzi (raport ma byc
-        rozbudowany) i nizszej temperatury (ma trzymac sie faktow).
-        Nie przepuszcza wyniku przez _clean_text - raport ma zachowac
-        strukture i czytelnosc.
+    async def describe_image(self, jpeg: bytes) -> str:
+        """Jedno zdanie o obrazku do archiwum; pusty tekst, gdy sie nie udalo.
+
+        Z ustawionym OPENROUTER_VISION_MODEL nie siega po groqa: opis moze poczekac, limit rozmow nie.
         """
-        user_prompt = (
-            "napisz szczegolowy raport z ponizszego logu czatu\n"
-            "rozpisz sie, podaj konkrety, cytuj wazne wypowiedzi\n\n"
-            f"{transcript}"
-        )
-
-        messages: list[dict[str, Any]] = [
-            {"role": "system", "content": REPORT_PERSONA},
-            {"role": "user", "content": user_prompt},
-        ]
-
-        self.stats.chat_requests += 1
-        started = time.monotonic()
-        log.info("groq report request chars=%d", len(transcript))
-
-        try:
-            response = await self.client.chat.completions.create(
-                model=self.chat_model,
-                messages=messages,
-                temperature=0.3,
-                **groq_options(self.chat_model, 2500),
+        url = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
+        messages = [{"role": "user", "content": [
+            {"type": "text", "text": _DESCRIBE_PROMPT}, {"type": "image_url", "image_url": {"url": url}},
+        ]}]
+        self.stats.vision_requests += 1
+        if self.openrouter is not None and self.openrouter_vision_model:
+            response = await self._ask_free(
+                self.openrouter_vision_model, 150, _SLOW_TIMEOUT, messages=messages, temperature=0.2
             )
-        except Exception as exc:
+        else:
+            try:
+                response = await self.client.with_options(max_retries=0).chat.completions.create(
+                    model=self.vision_model, messages=messages, temperature=0.2, **groq_options(self.vision_model, 150)
+                )
+            except Exception as exc:
+                self._pause(self.vision_model, exc)
+                response = None
+        if response is None:
             self.stats.failures += 1
-            log.error("blad generowania raportu: %s", exc)
-            raise
-
-        elapsed = time.monotonic() - started
+            return ""
         self._accumulate_usage(getattr(response, "usage", None))
-        content = response.choices[0].message.content or ""
-        log.info("groq report done czas=%.3fs dlugosc=%d", elapsed, len(content))
+        return " ".join(strip_think(response.choices[0].message.content or "").split())[:400]
 
-        return strip_think(content)
+    async def generate_report(self, transcript: str) -> str:
+        """Raport z logu czatu: ta sama kolejnosc modeli co rozmowa (openrouter, groq, zapasowy).
+
+        Gdy log nie miesci sie w limicie tokenow modelu (groq odpowiada 413),
+        probuje dalej z coraz krotszym fragmentem - najnowsze wiadomosci zostaja.
+        """
+        sizes = sorted({min(len(transcript), size) for size in _REPORT_SIZES}, reverse=True)
+
+        for attempt, size in enumerate(sizes):
+            part = transcript[-size:]
+            messages: list[dict[str, Any]] = [
+                {"role": "system", "content": REPORT_PERSONA},
+                {
+                    "role": "user",
+                    "content": (
+                        "napisz szczegolowy raport z ponizszego logu czatu\n"
+                        "rozpisz sie, podaj konkrety, cytuj wazne wypowiedzi\n\n"
+                        f"{part}"
+                    ),
+                },
+            ]
+            self.stats.chat_requests += 1
+            started = time.monotonic()
+            log.info("report request chars=%d", len(part))
+            try:
+                response, used_model = await self._create(
+                    self.chat_model,
+                    _REPORT_MAX_TOKENS,
+                    openrouter_timeout=_SLOW_TIMEOUT,
+                    messages=messages,
+                    temperature=0.3,
+                )
+            except Exception as exc:
+                self.stats.failures += 1
+                if _too_large(exc) and attempt + 1 < len(sizes):
+                    log.warning("raport: log za dlugi (%d znakow), skracam: %s", len(part), str(exc)[:200])
+                    continue
+                log.error("blad generowania raportu: %s", exc)
+                raise
+
+            self._accumulate_usage(getattr(response, "usage", None))
+            content = strip_think(response.choices[0].message.content or "")
+            log.info(
+                "report done model=%s czas=%.3fs dlugosc=%d",
+                used_model, time.monotonic() - started, len(content),
+            )
+            return content
+        return ""
 
     async def extract_memory(self, transcript: str, known_profiles: str = "") -> dict[str, Any]:
-        """Zwraca {"people": [...], "lore": [...]} wyciagniete z logu czatu."""
-        system_prompt = MEMORY_EXTRACTION_PERSONA
+        """Zwraca {"people": [...], "lore": [...]} wyciagniete z logu czatu.
 
-        user_prompt = (
-            f"OBECNE PROFILE:\n{known_profiles or 'brak'}\n\n"
-            f"LOG CZATU:\n{transcript}"
-        )
-
+        Najpierw openrouter, a gdy nie odpowie albo zwroci zly json, model pamieci z groqa.
+        """
+        messages = [
+            {"role": "system", "content": MEMORY_EXTRACTION_PERSONA},
+            {"role": "user", "content": f"OBECNE PROFILE:\n{known_profiles or 'brak'}\n\nLOG CZATU:\n{transcript}"},
+        ]
         self.stats.memory_requests += 1
         started = time.monotonic()
-        log.info("groq memory extraction start chars=%d", len(transcript))
+        log.info("memory extraction start chars=%d", len(transcript))
 
-        base_kwargs: dict[str, Any] = {
+        # bez response_format: nie kazdy darmowy model go zna, a blad 400 odstawilby model na 10 minut
+        response = await self._ask_free(
+            self.openrouter_memory_model, _MEMORY_MAX_TOKENS, _SLOW_TIMEOUT, messages=messages, temperature=0.2
+        )
+        if response is not None:
+            self._accumulate_usage(getattr(response, "usage", None))
+            try:
+                payload = self._memory_payload(response, self.openrouter_memory_model, started)
+            except ValueError:
+                log.warning("openrouter zwrocil zly json z pamieci, pytam groqa")
+            else:
+                return payload
+
+        response = await self._groq_memory(messages, len(transcript))
+        self._accumulate_usage(getattr(response, "usage", None))
+        try:
+            return self._memory_payload(response, self.memory_model, started)
+        except ValueError:
+            self.stats.failures += 1
+            raise
+
+    async def _groq_memory(self, messages: list[dict[str, Any]], chars: int) -> Any:
+        kwargs: dict[str, Any] = {
             "model": self.memory_model,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
+            "messages": messages,
             "temperature": 0.2,
-            # za maly limit ucina json w polowie i cala partia wiadomosci przepada
-            **groq_options(self.memory_model, 2000),
+            **groq_options(self.memory_model, _MEMORY_MAX_TOKENS),
         }
-
         try:
             try:
-                response = await self.client.chat.completions.create(
-                    **base_kwargs, response_format={"type": "json_object"}
-                )
+                return await self.client.chat.completions.create(**kwargs, response_format={"type": "json_object"})
             except Exception as exc:
                 log.warning(
                     "model %s nie wspiera response_format=json_object (%s), ponawiam bez tego",
                     self.memory_model, exc,
                 )
-                response = await self.client.chat.completions.create(**base_kwargs)
+                return await self.client.chat.completions.create(**kwargs)
         except Exception as exc:
             self.stats.failures += 1
-            log.error("blad ekstrakcji pamieci (chars=%d): %s", len(transcript), exc)
+            log.error("blad ekstrakcji pamieci (chars=%d): %s", chars, exc)
             raise
 
+    @staticmethod
+    def _memory_payload(response: Any, model: str, started: float) -> dict[str, Any]:
         elapsed = time.monotonic() - started
-        self._accumulate_usage(getattr(response, "usage", None))
         raw_content = strip_think(response.choices[0].message.content or "{}")
-
         try:
             payload = _extract_json(raw_content)
-        except Exception as exc:
-            self.stats.failures += 1
+            if not isinstance(payload, dict):
+                raise ValueError("json nie jest obiektem")
+        except ValueError as exc:  # json.JSONDecodeError tez jest ValueError
             log.error(
-                "nie udalo sie sparsowac jsona z ekstrakcji pamieci czas=%.3fs blad=%s tresc=%r",
-                elapsed, exc, raw_content[:500],
+                "nie udalo sie sparsowac jsona z ekstrakcji pamieci model=%s czas=%.3fs blad=%s tresc=%r",
+                model, elapsed, exc, raw_content[:500],
             )
-            raise
+            raise ValueError(str(exc)) from exc
 
         log.info(
-            "groq memory extraction done czas=%.3fs profile=%d lore=%d",
-            elapsed, len(payload.get("people") or []), len(payload.get("lore") or []),
+            "memory extraction done model=%s czas=%.3fs profile=%d lore=%d",
+            model, elapsed, len(payload.get("people") or []), len(payload.get("lore") or []),
         )
         return payload
 
@@ -468,6 +566,7 @@ class GroqService:
         *,
         filename: str = "utterance.wav",
         language: str | None = "pl",
+        prompt: str = "",
     ) -> str:
         self.stats.stt_requests += 1
         started = time.monotonic()
@@ -480,6 +579,8 @@ class GroqService:
         }
         if language:
             kwargs["language"] = language
+        if prompt:
+            kwargs["prompt"] = prompt
 
         try:
             response = await self.client.audio.transcriptions.create(**kwargs)

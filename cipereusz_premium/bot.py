@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import logging
 import os
@@ -34,8 +35,10 @@ from .persona import (
     build_persona,
     get_persona_status,
 )
+from .gallery import Gallery, Picture
 from .llm import GroqService
 from .logging_setup import setup_logging
+from .memes import ANIMATIONS, DEFAULT_FONT, FONTS, parse_meme_line, render_meme, thumbnail
 from .memory import LoreEntry, MemoryStore, MessageRecord
 from .text import (
     ChatTurn,
@@ -44,11 +47,13 @@ from .text import (
     drop_raw_mentions,
     drop_urls,
     fold,
+    split_message,
     truncate_words,
     worth_learning,
 )
 from .tools import create_default_tools
-from .voice import VOICE_STACK_AVAILABLE, VoiceSession, contains_trigger
+from .stt import SpeechToText, addresses_bot
+from .voice import VOICE_STACK_AVAILABLE, VoiceSession
 
 log = logging.getLogger(__name__)
 
@@ -101,6 +106,16 @@ _STAR_EMOJI = "⭐"
 _STAR_THRESHOLD = 2
 _HIT_MAX_CHARS = 250
 _EMPTY_REPLY = "no i sie zesralo"
+# prosba o mema, a nie samo slowo "mem" w rozmowie
+_MEME_REQUEST_RE = re.compile(
+    r"\b(?:zrob|rob|przerob|stworz|wygeneruj|generuj|daj|dawaj|wrzuc|wyslij|poka|zapodaj|machnij)\w*\b.{0,40}\bmem(?:a|y|ik\w*|em|ow)?\b"
+)
+_ARCHIVE_MAX_BYTES = 25 * 1024 * 1024
+_FONT_LIST = ", ".join(f"{name} ({mood})" for name, (_file, mood) in FONTS.items())
+
+
+class ReportError(Exception):
+    """Raport nie wyszedl z powodu, ktory warto pokazac uzytkownikowi."""
 
 
 @dataclass(slots=True)
@@ -110,6 +125,11 @@ class ToolContext:
     target_user_id: int
     ping_used: bool = False
     image_url: str = ""
+    # obrazki, z ktorych model moze zrobic mema; 0 to obrazek z samej rozmowy
+    pictures: dict[int, Picture] = field(default_factory=dict)
+    chat_image: bytes | None = None
+    meme: tuple[bytes, str] | None = None
+    meme_picture_id: int = 0
 
 
 # osobny dla kazdego zadania asyncio, wiec dwie rozmowy naraz sie nie mieszaja
@@ -124,6 +144,15 @@ class Draft:
     ping_user_id: int | None = None
     image_url: str = ""
     lore: list[LoreEntry] = field(default_factory=list)
+    meme: tuple[bytes, str] | None = None
+
+    @property
+    def files(self) -> dict[str, Any]:
+        """Argumenty dla send()/reply(): zalacznik z memem, jesli jest."""
+        if self.meme is None:
+            return {}
+        data, filename = self.meme
+        return {"file": discord.File(io.BytesIO(data), filename=filename)}
 
     @property
     def content(self) -> str:
@@ -149,6 +178,9 @@ class CipekBot(bridge.Bot):
         )
         self.config = config
         self.memory = MemoryStore(config.database_path)
+        self.gallery = Gallery(self.memory, config.images_dir, config.images_max_bytes)
+        self._archive_tasks: set[asyncio.Task] = set()
+        self._archive_slots = asyncio.Semaphore(2)
         self.tools = create_default_tools()
         self.llm = GroqService(
             api_key=config.groq_api_key,
@@ -161,7 +193,9 @@ class CipekBot(bridge.Bot):
             openrouter_key=config.openrouter_api_key,
             openrouter_model=config.openrouter_model,
             openrouter_vision_model=config.openrouter_vision_model,
+            openrouter_memory_model=config.openrouter_memory_model,
         )
+        self.stt = SpeechToText(config, self.llm)
         self.recent_messages: dict[int, deque[MessageRecord]] = defaultdict(
             lambda: deque(maxlen=self.config.memory_recent_messages)
         )
@@ -190,7 +224,7 @@ class CipekBot(bridge.Bot):
         @self.bridge_command(name="pomoc", aliases=["komendy", "help"])
         async def pomoc(ctx: bridge.BridgeContext) -> None:
             embed = discord.Embed(title="komendy", color=discord.Color.dark_teal())
-            embed.add_field(name="info", value="/pomoc /pamiec /zapomnij /teczka /api /tryb /dbtest /uczsie /dolacz /wyjdz /eksport /raport", inline=False)
+            embed.add_field(name="info", value="/pomoc /pamiec [@ktos] /zapomnij (admin) /teczka /api /tryb /dbtest /uczsie /zbierzobrazki /dolacz /wyjdz /eksport /raport", inline=False)
             embed.set_footer(text="dziala tez z prefiksem !")
             await ctx.respond(embed=embed)
 
@@ -205,46 +239,44 @@ class CipekBot(bridge.Bot):
             embed.add_field(name="wspomnienia", value=str(stats["lore"]), inline=True)
             embed.add_field(name="hity z gwiazdka", value=str(stats["hits"]), inline=True)
             embed.add_field(name="w kolejce", value=str(stats["pending"]), inline=True)
+            if self.gallery.is_open:
+                pictures, described = await self.gallery.count()
+                embed.add_field(name="obrazki (opisane)", value=f"{pictures} ({described})", inline=True)
             await ctx.respond(embed=embed)
 
         @self.bridge_command(name="pamiec", aliases=["comniewiesz"])
-        async def pamiec(ctx: bridge.BridgeContext) -> None:
-            """pokazuje co cipek o tobie pamieta"""
+        @bridge.bridge_option("kto", discord.User, required=False, default=None, description="o kim (domyslnie ty)")
+        async def pamiec(ctx: bridge.BridgeContext, kto: discord.User = None) -> None:
+            """pokazuje co cipek pamieta o tobie albo o wskazanej osobie"""
             if ctx.guild is None:
                 await ctx.respond("to dziala tylko na serwerze", ephemeral=True)
                 return
-            user_id = str(ctx.author.id)
-            profile = await self.memory.get_profile(user_id)
-            entries = await self.memory.user_lore(ctx.guild.id, [user_id], limit=10)
-            if profile is None and not entries:
-                await ctx.respond("nic na ciebie nie mam", ephemeral=True)
+            target = kto or ctx.author
+            embed = await self._memory_embed(ctx.guild.id, target, is_self=target.id == ctx.author.id)
+            if embed is None:
+                about = "ciebie" if target.id == ctx.author.id else target.display_name
+                await ctx.respond(f"nic na {about} nie mam", ephemeral=True)
                 return
-
-            lines: list[str] = []
-            if profile is not None:
-                lines.append(profile.profile or "opisu jeszcze brak")
-                if profile.aliases:
-                    lines.append(f"ksywki: {', '.join(profile.aliases)}")
-            lines += [f"**{entry.id}** [{entry.date}] {entry.text}" for entry in entries]
-            embed = discord.Embed(
-                title="twoja teczka", description="\n\n".join(lines), color=discord.Color.dark_teal()
-            )
-            embed.set_footer(text="/zapomnij <numer> albo /zapomnij wszystko")
             await ctx.respond(embed=embed, ephemeral=True)
 
         @self.bridge_command(name="zapomnij", aliases=["forget"])
-        async def zapomnij(ctx: bridge.BridgeContext, co: str = "") -> None:
-            """kasuje wpis o tobie (numer z /pamiec) albo wszystko"""
-            user_id = str(ctx.author.id)
+        @bridge.bridge_option("co", str, required=False, default="", description="numer wpisu albo: wszystko")
+        @bridge.bridge_option("kto", discord.User, required=False, default=None, description="czyje wszystko")
+        async def zapomnij(ctx: bridge.BridgeContext, co: str = "", kto: discord.User = None) -> None:
+            """(admin) kasuje wpis o numerze z /pamiec albo wszystko o wskazanej osobie"""
+            if ctx.author.id != self.config.admin_user_id:
+                await ctx.respond("zapominac moze tylko admin bota", ephemeral=True)
+                return
             co = co.strip().lower()
-            if co == "wszystko":
-                removed = await self.memory.forget_user(user_id)
-                message = f"skasowane: profil i wspomnienia ({removed})"
-            elif co.isdecimal():
-                found = await self.memory.forget_entry(user_id, int(co))
-                message = "skasowane" if found else "nie ma takiego wpisu o tobie"
+            if co.isdecimal():
+                found = await self.memory.forget_entry(int(co))
+                message = f"skasowane: wpis {co}" if found else f"nie ma wpisu {co}"
+            elif co == "wszystko" and kto is not None:
+                removed = await self.memory.forget_user(str(kto.id))
+                pictures = await self.gallery.forget_user(str(kto.id)) if self.gallery.is_open else 0
+                message = f"skasowane: profil, wspomnienia ({removed}) i obrazki ({pictures}) {kto.display_name}"
             else:
-                message = "podaj numer wpisu z /pamiec albo napisz: wszystko"
+                message = "podaj numer wpisu z /pamiec albo: wszystko @osoba"
             await ctx.respond(message, ephemeral=True)
 
         @self.bridge_command(name="dbtest", aliases=["bazatest", "testdb"])
@@ -289,6 +321,29 @@ class CipekBot(bridge.Bot):
 
             await ctx.respond(message, ephemeral=True)
 
+        @self.bridge_command(name="zbierzobrazki")
+        @bridge.bridge_option(
+            "ilosc", int, required=False, default=2000, min_value=10, max_value=20000,
+            description="ile ostatnich wiadomosci przejrzec",
+        )
+        async def zbierzobrazki(ctx: bridge.BridgeContext, ilosc: int = 2000) -> None:
+            """(admin) dodaje do archiwum stare obrazki z tego kanalu"""
+            if ctx.author.id != self.config.admin_user_id:
+                await ctx.respond("nie dla ciebie", ephemeral=True)
+                return
+            if ctx.guild is None or not self.gallery.is_open:
+                await ctx.respond("archiwum obrazkow jest wylaczone", ephemeral=True)
+                return
+            await ctx.respond(f"przegladam {ilosc} wiadomosci, dam znac jak skoncze", ephemeral=True)
+            saved = 0
+            try:
+                async for message in ctx.channel.history(limit=max(10, min(20000, int(ilosc)))):
+                    saved += await self._archive_images(message)
+            except Exception:
+                log.exception("zbierzobrazki: przerwane")
+            # zwykla wiadomosc, bo odpowiedz na komende slash wygasa po 15 minutach
+            await ctx.channel.send(f"nowe obrazki w archiwum: {saved}")
+
         @self.bridge_command(name="dolacz", aliases=["join", "wejdz"])
         async def dolacz(ctx: bridge.BridgeContext) -> None:
             if not self.config.voice_enabled:
@@ -326,13 +381,16 @@ class CipekBot(bridge.Bot):
                 await ctx.respond(f"nie udalo sie dolaczyc: {type(exc).__name__}")
                 return
 
-            triggers = "/".join(self.config.voice_trigger_words)
-            message = (
-                f"jestem na {author_voice.channel.name} - Discord ma teraz obowiazkowe "
-                f"szyfrowanie E2EE (DAVE) na kanalach glosowych, ktorego py-cord jeszcze "
-                f"nie wspiera przy odbiorze dzwieku, wiec NIE sluchamy kanalu. zamiast tego: "
-                f"napisz na tym kanale \"{triggers}\" a odpowiem ci glosem"
-            )
+            if session.listening:
+                message = (
+                    f"jestem na {author_voice.channel.name} i slucham. zawolaj mnie po imieniu "
+                    "(cipereusz, cipek, cipus), to odpowiem glosem i tutaj na czacie"
+                )
+            else:
+                message = (
+                    f"jestem na {author_voice.channel.name}, ale nie slysze kanalu. "
+                    "napisz tu do mnie po imieniu, to odpowiem glosem"
+                )
             await ctx.respond(message)
 
         @self.bridge_command(name="wyjdz", aliases=["leave", "rozlacz"])
@@ -419,78 +477,79 @@ class CipekBot(bridge.Bot):
 
         @self.bridge_command(name="raport", aliases=["report", "summary"])
         @commands.cooldown(1, 180, commands.BucketType.user)
-        async def raport(ctx: bridge.BridgeContext, ilosc=200) -> None:
+        @bridge.bridge_option(
+            "ilosc", int, required=False, default=200, min_value=10, max_value=500,
+            description="ile ostatnich wiadomosci (10-500)",
+        )
+        async def raport(ctx: bridge.BridgeContext, ilosc: int = 200) -> None:
             """raport z kanalu (ilosc = ile wiadomosci, domyslnie 200)"""
-            if ctx.guild is None:
-                await ctx.respond("to dziala tylko na serwerze", ephemeral=True)
-                return
-
             try:
-                ilosc = int(ilosc)
-            except (TypeError, ValueError):
-                ilosc = 200
-            ilosc = max(10, min(500, ilosc))
-            await ctx.defer()
-
-            records: list[str] = []
-            try:
-                async for msg in ctx.channel.history(limit=ilosc, oldest_first=False):
-                    if msg.author.bot:
-                        continue
-                    content = self._normalize_message_content(msg)
-                    if not content:
-                        continue
-                    ts = msg.created_at.strftime("%Y-%m-%d %H:%M")
-                    records.append(f"[{ts}] {msg.author.display_name}: {content}")
-            except Exception:
-                log.exception("raport: blad pobierania historii kanalu")
-                await ctx.respond("nie udalo sie pobrac historii kanalu")
+                if ctx.guild is None:
+                    raise ReportError("to dziala tylko na serwerze")
+                await ctx.defer()
+                chunks = await self._make_report(ctx.channel, ilosc)
+            except Exception as exc:
+                # limit ma chronic tokeny, wiec nieudany raport go nie zuzywa
+                ctx.command.reset_cooldown(ctx)
+                if isinstance(exc, ReportError):
+                    message = str(exc)
+                else:
+                    log.exception("raport nieudany")
+                    message = f"raport sie nie udal ({type(exc).__name__}), mozesz sprobowac od razu"
+                await ctx.respond(message)
                 return
 
-            if not records:
-                await ctx.respond("brak wiadomosci do raportu")
-                return
+            await ctx.respond(chunks[0])
+            for chunk in chunks[1:]:
+                await ctx.channel.send(chunk)
 
-            # odwroc bo history(oldest_first=False) daje od najnowszych
-            records.reverse()
-            transcript = "\n".join(records)
+    async def _memory_embed(self, guild_id: int, target: Any, *, is_self: bool) -> discord.Embed | None:
+        """Wszystko, co bot ma o danej osobie: opis, ksywki i wspomnienia z numerami."""
+        user_id = str(target.id)
+        profile = await self.memory.get_profile(user_id)
+        entries = await self.memory.user_lore(guild_id, [user_id], limit=15)
+        if profile is None and not entries:
+            return None
 
-            # ogranicz dlugosc transkryptu zeby nie przekroczyc limitu kontekstu
-            if len(transcript) > 12000:
-                transcript = transcript[-12000:]
+        lines: list[str] = []
+        if profile is not None:
+            lines.append(profile.profile or "opisu jeszcze brak")
+            if profile.aliases:
+                lines.append(f"ksywki: {', '.join(profile.aliases)}")
+        lines += [f"**{entry.id}** [{entry.date}] {entry.text}" for entry in entries]
+        # limit opisu embeda to 4096 znakow
+        description = truncate_words("\n\n".join(lines), 4000)
+        title = "twoja teczka" if is_self else f"teczka: {target.display_name}"
+        embed = discord.Embed(title=title, description=description, color=discord.Color.dark_teal())
+        embed.set_footer(text="kasowac moze tylko admin bota: /zapomnij <numer> albo /zapomnij wszystko @osoba")
+        return embed
 
-            try:
-                report_text = await self.llm.generate_report(transcript)
-            except Exception:
-                log.exception("raport: blad generowania raportu")
-                await ctx.respond("nie udalo sie wygenerowac raportu")
-                return
+    async def _make_report(self, channel: Any, limit: int) -> list[str]:
+        """Pobiera historie kanalu i zwraca raport pociety na wiadomosci discorda."""
+        limit = max(10, min(500, int(limit)))
+        records: list[str] = []
+        try:
+            async for msg in channel.history(limit=limit, oldest_first=False):
+                if msg.author.bot:
+                    continue
+                content = self._normalize_message_content(msg)
+                if not content:
+                    continue
+                ts = msg.created_at.strftime("%Y-%m-%d %H:%M")
+                records.append(f"[{ts}] {msg.author.display_name}: {content}")
+        except discord.Forbidden as exc:
+            raise ReportError("nie mam uprawnien do czytania historii tego kanalu") from exc
 
-            if not report_text:
-                await ctx.respond("raport wyszedl pusty, pewnie za malo materialu")
-                return
+        if not records:
+            raise ReportError("brak wiadomosci do raportu")
 
-            # discord ma limit 2000 znakow na wiadomosc
-            if len(report_text) <= 1990:
-                await ctx.respond(report_text)
-            else:
-                # dziel na chunki po ~1900 znakow na granicy linii
-                chunks: list[str] = []
-                current = ""
-                for line in report_text.split("\n"):
-                    if len(current) + len(line) + 1 > 1900:
-                        chunks.append(current)
-                        current = line
-                    else:
-                        current = f"{current}\n{line}" if current else line
-                if current:
-                    chunks.append(current)
-
-                for i, chunk in enumerate(chunks):
-                    if i == 0:
-                        await ctx.respond(chunk)
-                    else:
-                        await ctx.channel.send(chunk)
+        # history(oldest_first=False) daje od najnowszych
+        records.reverse()
+        report_text = await self.llm.generate_report("\n".join(records))
+        chunks = split_message(report_text)
+        if not chunks:
+            raise ReportError("raport wyszedl pusty, pewnie za malo materialu")
+        return chunks
 
     async def _build_export_zip(self) -> str:
         """Pakuje do jednego zip-a: bezpieczna kopie bazy danych, wszystkie
@@ -591,6 +650,42 @@ class CipekBot(bridge.Bot):
             context.image_url = url
             return "ok, obrazek doklei sie sam, teraz napisz krotki podpis bez linku"
 
+        @self.tools.register(
+            name="make_meme",
+            description=(
+                "robi mema: twoj tekst na bialym pasku nad wybranym obrazkiem i wysyla go. "
+                "dobierz font do nastroju, a jak chcesz, to animuj"
+            ),
+            # decyduje _compose, bo potrzebna jest lista obrazkow
+            trigger=r"(?!)",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "image_id": {"type": "integer", "description": "numer obrazka z listy"},
+                    "text": {"type": "string", "description": "tekst na gore, najwyzej 12 slow, bez emoji"},
+                    "font": {"type": "string", "enum": list(FONTS), "description": _FONT_LIST},
+                    "animation": {"type": "string", "enum": list(ANIMATIONS)},
+                },
+                "required": ["image_id", "text"],
+                "additionalProperties": False,
+            },
+        )
+        async def make_meme(args: dict[str, Any]) -> str:
+            context = _tool_context.get()
+            if context is None:
+                return "no_context"
+            try:
+                image_id = int(args.get("image_id", 0))
+            except (TypeError, ValueError):
+                image_id = 0
+            made = await self._render_into(
+                context, image_id, str(args.get("text", "")),
+                str(args.get("font", DEFAULT_FONT)), str(args.get("animation", "brak")),
+            )
+            if not made:
+                return "nie wyszlo, sprawdz numer obrazka i tekst"
+            return "ok, mem doklei sie sam, teraz napisz najwyzej krotki komentarz i nie powtarzaj tekstu z mema"
+
     async def setup_hook(self) -> None:
         # UWAGA: py-cord (w odroznieniu od discord.py 2.0+) najwyrazniej NIE
         # wola tego hooka wcale - std. baza danych nigdy sie nie otwierala
@@ -606,6 +701,9 @@ class CipekBot(bridge.Bot):
         self._initialized = True
 
         await self.memory.open()
+        if self.config.memes_enabled:
+            await self.gallery.open()
+            self.describe_images.start()
 
         self.idle_watchdog.start()
         self.random_ping_watchdog.start()
@@ -615,6 +713,9 @@ class CipekBot(bridge.Bot):
     async def close(self) -> None:
         self.idle_watchdog.cancel()
         self.random_ping_watchdog.cancel()
+        self.describe_images.cancel()
+        for task in self._archive_tasks:
+            task.cancel()
 
         for session in list(self.voice_sessions.values()):
             try:
@@ -658,6 +759,7 @@ class CipekBot(bridge.Bot):
             self._track_images(message)
 
         self._record_turn(message)
+        self._schedule_archive(message)
 
         if message.author.bot:
             if self.user is None or message.author.id == self.user.id:
@@ -710,7 +812,7 @@ class CipekBot(bridge.Bot):
                 and voice_session.channel is not None
                 and message.channel.id == voice_session.text_channel_id
                 and normalized_content
-                and contains_trigger(normalized_content, self.config.voice_trigger_words)
+                and addresses_bot(normalized_content)
             ):
                 author_voice_state = getattr(message.author, "voice", None)
                 author_channel = getattr(author_voice_state, "channel", None)
@@ -742,6 +844,11 @@ class CipekBot(bridge.Bot):
                 await self._random_interruption(message)
 
         await self.process_commands(message)
+
+    async def on_message_edit(self, before: discord.Message, after: discord.Message) -> None:
+        # podglad linku do obrazka discord dokleja chwile po wyslaniu wiadomosci
+        if after.embeds and not before.embeds:
+            self._schedule_archive(after)
 
     async def on_command_error(self, ctx: commands.Context, error: commands.CommandError) -> None:
         if isinstance(error, commands.CommandNotFound):
@@ -805,6 +912,8 @@ class CipekBot(bridge.Bot):
         text = self._normalize_message_content(message)
 
         if self.user is not None and message.author.id == self.user.id:
+            # cytat rozpoznanej mowy jest juz w historii jako wypowiedz tej osoby
+            text = "\n".join(line for line in text.splitlines() if not line.startswith(">"))
             # linki do gifow i doklejone oznaczenia to robota kodu, model by je kopiowal
             text = drop_name_pings(drop_urls(text), [user.display_name for user in message.mentions])
         elif any(_is_image_attachment(attachment) for attachment in message.attachments):
@@ -930,6 +1039,24 @@ class CipekBot(bridge.Bot):
         history = build_history(turns)
 
         context = ToolContext(guild_id=guild_id, channel_id=channel.id, target_user_id=target_id)
+        meme_asked = bool(_MEME_REQUEST_RE.search(fold(message_text)))
+        if message_text and self.gallery.is_open and (
+            meme_asked or random.random() < self.config.meme_reply_chance
+        ):
+            context.chat_image = image_bytes
+            named = [str(user_id) for user_id in mentioned or []] + await self.memory.find_people(message_text)
+            context.pictures = {
+                picture.id: picture
+                for picture in await self._meme_pictures(
+                    channel, [user_id for user_id in named if self.user is None or user_id != str(self.user.id)]
+                    or [str(target_id)], topic, limit=6,
+                )
+            }
+        if context.pictures or context.chat_image is not None:
+            if meme_asked:
+                tools = [schema for schema in tools if schema["function"]["name"] != "send_image"]
+            tools = [*tools, self.tools.schema("make_meme")]
+            system_prompt += "\n\n" + self._meme_section(context, meme_asked)
         token = _tool_context.set(context)
         try:
             if image_bytes is not None:
@@ -959,14 +1086,24 @@ class CipekBot(bridge.Bot):
         names = {target_name, *(turn.username for turn in turns if not turn.is_self)}
         text = drop_name_pings(drop_raw_mentions(reply), names)
         text = truncate_words(discord.utils.escape_mentions(text), self.config.mention_reply_limit)
-        if not text and not context.image_url:
+        if meme_asked and context.meme is None and not context.image_url and (
+            context.chat_image is not None or context.pictures
+        ):
+            # model zamiast uzyc narzedzia sam napisal tekst, wiec to on trafia na mema
+            image_id = 0 if context.chat_image is not None else next(iter(context.pictures))
+            if await self._render_into(context, image_id, text, DEFAULT_FONT, "brak"):
+                text = ""
+        if context.meme_picture_id:
+            await self.gallery.mark_used(context.meme_picture_id)
+        if not text and not context.image_url and context.meme is None:
             log.warning("pusta odpowiedz po czyszczeniu, surowa: %r", reply)
 
         return Draft(
             text=text,
             ping_user_id=target_id if context.ping_used else None,
-            image_url=context.image_url,
+            image_url="" if context.meme is not None else context.image_url,
             lore=lore,
+            meme=context.meme,
         )
 
     async def _mark_lore_used(self, draft: Draft) -> None:
@@ -1010,18 +1147,46 @@ class CipekBot(bridge.Bot):
                 image_bytes=image_bytes,
             )
 
-        if not draft.text and not draft.image_url:
+        if not draft.text and not draft.image_url and draft.meme is None:
             draft.text = _EMPTY_REPLY
 
-        await message.reply(draft.content, mention_author=False)
+        await message.reply(draft.content, mention_author=False, **draft.files)
         await self._mark_lore_used(draft)
 
         # na glos idzie dokladnie ten sam tekst co na czat
         if voice_session is not None and voice_session.voice_client is not None:
             asyncio.create_task(voice_session.speak(draft.text))
 
-        if not draft.image_url:
+        if not draft.image_url and draft.meme is None:
             await self._maybe_send_image_reply(message, guild_id, chance=self.config.image_reply_chance)
+
+    async def reply_to_voice(self, session: VoiceSession, user: Any, text: str) -> None:
+        """Odpowiedz na wypowiedz z kanalu glosowego: na czat (z cytatem) i na glos."""
+        channel = self.get_channel(session.text_channel_id)
+        if channel is None:
+            return
+        name = getattr(user, "display_name", None) or str(user)
+        text = truncate_words(text, _TURN_MAX_CHARS)
+        await self._load_history(channel)
+        heard_at = discord.utils.time_snowflake(discord.utils.utcnow())
+
+        async with channel.typing():
+            draft = await self._compose(
+                channel,
+                session.guild.id,
+                target_id=user.id,
+                target_name=name,
+                prompt=f"{name} (mówi do ciebie na kanale głosowym): {text}\n{REPLY_REMINDER}",
+                message_text=text,
+                topic=text,
+            )
+        if not draft.text and draft.meme is None:
+            return
+
+        self.channel_history[channel.id].append(ChatTurn(heard_at, name, text, False))
+        await channel.send(f"> {name}: {discord.utils.escape_mentions(text)}\n{draft.content}", **draft.files)
+        await self._mark_lore_used(draft)
+        await session.speak(draft.text)
 
     async def _random_interruption(self, message: discord.Message) -> None:
         if message.guild is None or message.guild.me is None:
@@ -1073,6 +1238,185 @@ class CipekBot(bridge.Bot):
         draft.ping_user_id = user_id
         await channel.send(draft.content)
         await self._mark_lore_used(draft)
+        return True
+
+    # --- memy ------------------------------------------------------------------
+
+    def _schedule_archive(self, message: discord.Message) -> None:
+        if message.guild is None or message.author.bot or not self.gallery.is_open:
+            return
+        if not message.attachments and not message.embeds:
+            return
+        task = asyncio.create_task(self._archive_images(message))
+        self._archive_tasks.add(task)
+        task.add_done_callback(self._archive_tasks.discard)
+
+    async def _archive_images(self, message: discord.Message) -> int:
+        """Zapisuje obrazki z wiadomosci razem z autorem i podpisem. Zwraca, ile bylo nowych."""
+        if message.guild is None or message.author.bot:
+            return 0
+
+        sources: list[Any] = [
+            attachment
+            for attachment in message.attachments
+            if _is_image_attachment(attachment) and attachment.size <= _ARCHIVE_MAX_BYTES
+        ]
+        # linki tylko przez podglad discorda: bot na domowym serwerze nie moze pobierac dowolnych
+        # adresow podanych przez ludzi, bo ktos podalby adres z sieci lokalnej
+        for embed in message.embeds:
+            if embed.type in {"image", "gifv"}:
+                proxies = (getattr(getattr(embed, kind, None), "proxy_url", None) for kind in ("image", "thumbnail"))
+                sources += [url for url in proxies if url][:1]
+        if not sources:
+            return 0
+
+        channel = message.channel
+        caption = truncate_words(drop_urls(self._normalize_message_content(message)), 300)
+        people = {str(user.id) for user in message.mentions if not user.bot}
+        saved = 0
+        async with self._archive_slots:
+            people.update(await self.memory.find_people(caption))
+            for source in sources:
+                try:
+                    data = (
+                        await self._download_image(source, _ARCHIVE_MAX_BYTES)
+                        if isinstance(source, str)
+                        else await source.read()
+                    )
+                    saved += data is not None and await self.gallery.add(
+                        data,
+                        guild_id=message.guild.id,
+                        channel_id=channel.id,
+                        user_id=message.author.id,
+                        username=message.author.display_name,
+                        caption=caption,
+                        people=people,
+                        nsfw=channel.is_nsfw() if hasattr(channel, "is_nsfw") else False,
+                        created_at=message.created_at.isoformat(),
+                    )
+                except Exception:
+                    log.warning("obrazki: nie udalo sie zapisac obrazka z wiadomosci %s", message.id, exc_info=True)
+        return saved
+
+    @tasks.loop(seconds=60)
+    async def describe_images(self) -> None:
+        """Po kilka na minute, zeby nie zapchac darmowego modelu."""
+        try:
+            for picture in await self.gallery.undescribed(self.config.image_describe_daily, limit=6):
+                if not self.llm.can_describe:
+                    return
+                try:
+                    jpeg = await asyncio.to_thread(lambda path=picture.path: thumbnail(path.read_bytes()))
+                except Exception:
+                    log.warning("obrazki: nie da sie odczytac %s", picture.path, exc_info=True)
+                    description = ""
+                else:
+                    description = await self.llm.describe_image(jpeg)
+                await self.gallery.save_description(picture.id, description)
+        except Exception:
+            log.exception("obrazki: opisywanie nieudane")
+
+    @staticmethod
+    def _can_show(picture: Picture, channel: Any) -> bool:
+        """Obrazek z kanalu nsfw idzie tylko na nsfw, a z prywatnego tylko tam, gdzie wszyscy go widza."""
+        def is_nsfw(place: Any) -> bool:
+            return bool(place.is_nsfw()) if hasattr(place, "is_nsfw") else False
+
+        if picture.channel_id == channel.id:
+            return True
+        source = channel.guild.get_channel_or_thread(picture.channel_id)
+        if source is None or source.type == discord.ChannelType.private_thread:
+            return False
+        if (picture.nsfw or is_nsfw(source)) and not is_nsfw(channel):
+            return False
+        # role i osoby z wlasnymi uprawnieniami na ktoryms z tych kanalow (watek ma je po rodzicu)
+        viewers = list(channel.guild.roles)
+        for place in (source, channel):
+            viewers += getattr(getattr(place, "parent", None) or place, "overwrites", {})
+        return all(
+            source.permissions_for(viewer).view_channel
+            for viewer in viewers
+            if channel.permissions_for(viewer).view_channel
+        )
+
+    async def _meme_pictures(
+        self, channel: Any, people: list[str], topic: str, *, limit: int, rested: bool = False
+    ) -> list[Picture]:
+        guild = getattr(channel, "guild", None)
+        if guild is None or not self.gallery.is_open:
+            return []
+        if guild.me is not None and not channel.permissions_for(guild.me).attach_files:
+            return []
+        found: list[Picture] = []
+        for picture in await self.gallery.find(guild.id, people, topic, rested=rested):
+            if self._can_show(picture, channel):
+                found.append(picture)
+                if len(found) == limit:
+                    break
+        return found
+
+    @staticmethod
+    def _meme_section(context: ToolContext, asked: bool) -> str:
+        lines = [
+            "OBRAZKI DO MEMA (narzędzie make_meme, "
+            + ("rozmówca chce mema, więc go użyj):" if asked else "użyj tylko, gdy masz naprawdę dobry pomysł):")
+        ]
+        if context.chat_image is not None:
+            lines.append("- 0: obrazek z tej rozmowy")
+        lines += [f"- {picture.id}: {truncate_words(picture.about, 220)}" for picture in context.pictures.values()]
+        return "\n".join(lines)
+
+    async def _render_into(self, context: ToolContext, image_id: int, text: str, font: str, animation: str) -> bool:
+        """Sklada mema i odklada go w kontekscie odpowiedzi."""
+        picture = context.pictures.get(image_id)
+        if picture is None and (image_id != 0 or context.chat_image is None):
+            return False
+        try:
+            data = context.chat_image if picture is None else await asyncio.to_thread(picture.path.read_bytes)
+            context.meme = await asyncio.to_thread(render_meme, data, text, font, animation)
+        except Exception:
+            log.warning("memy: nie udalo sie zlozyc mema", exc_info=True)
+            return False
+        context.meme_picture_id = picture.id if picture is not None else 0
+        return True
+
+    async def _send_random_meme(self, channel: Any, guild_id: int, user_id: int, name: str) -> bool:
+        """Mem z archiwum z oznaczeniem osoby. False, gdy nie ma z czego albo nie wyszlo."""
+        pictures = await self._meme_pictures(channel, [str(user_id)], "", limit=1, rested=True)
+        if not pictures:
+            return False
+        picture = pictures[0]
+        try:
+            # bez opisu model musi obrazek zobaczyc sam
+            seen = None if picture.description else await asyncio.to_thread(
+                lambda: thumbnail(picture.path.read_bytes())
+            )
+        except Exception:
+            log.warning("memy: nie da sie odczytac %s", picture.path, exc_info=True)
+            return False
+
+        draft = await self._compose(
+            channel,
+            guild_id,
+            target_id=user_id,
+            target_name=name,
+            prompt=(
+                f"[robisz mema i zaczepiasz nim {name}. obrazek: {picture.about}. "
+                "wymyśl śmieszny tekst nad obrazek, najwyżej 12 słów, pasujący do tego, co na nim widać. "
+                "odpowiedz jedną linią w postaci: font | animacja | tekst. "
+                f"fonty: {_FONT_LIST}. animacje: {', '.join(ANIMATIONS)}]"
+            ),
+            image_bytes=seen,
+            temperature=0.95,
+            max_tokens=_PROACTIVE_MAX_TOKENS,
+        )
+        font, animation, text = parse_meme_line(draft.text)
+        context = ToolContext(guild_id, channel.id, user_id, pictures={picture.id: picture})
+        if not await self._render_into(context, picture.id, text, font, animation):
+            return False
+        meme = Draft(text="", ping_user_id=user_id, meme=context.meme)
+        await channel.send(meme.content, **meme.files)
+        await self.gallery.mark_used(picture.id)
         return True
 
     def _record_time(self, record: MessageRecord) -> datetime | None:
@@ -1207,6 +1551,11 @@ class CipekBot(bridge.Bot):
         preferred_channel_id = 0 if self.config.random_channel_id else target_record.channel_id
         resolved_channel = self._resolve_ping_channel(guild, channel, preferred_channel_id)
         if resolved_channel is None:
+            return
+
+        if random.random() < self.config.meme_random_chance and await self._send_random_meme(
+            resolved_channel, guild.id, int(target_record.user_id), target_record.username
+        ):
             return
 
         image_sent = await self._maybe_send_image_message(
@@ -1518,9 +1867,9 @@ class CipekBot(bridge.Bot):
     async def _fetch_image_bytes(self, url: str) -> bytes | None:
         if not self._is_image_url(url):
             return None
+        return await self._download_image(url, self.config.max_image_bytes)
 
-        max_bytes = self.config.max_image_bytes
-
+    async def _download_image(self, url: str, max_bytes: int) -> bytes | None:
         def _fetch() -> bytes | None:
             req = urllib.request.Request(
                 url,

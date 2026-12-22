@@ -110,6 +110,9 @@ class ToolRegistry:
 
         return decorator
 
+    def schema(self, name: str) -> dict[str, Any]:
+        return next(schema for _trigger, schema in self._schemas if schema["function"]["name"] == name)
+
     def schemas_for(self, text: str) -> list[dict[str, Any]]:
         """Narzedzia pasujace do wiadomosci. Kazdy opis kosztuje ok. 100-200 tokenow."""
         folded = fold(text)

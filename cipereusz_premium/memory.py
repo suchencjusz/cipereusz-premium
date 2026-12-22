@@ -588,12 +588,10 @@ class MemoryStore:
         await self._db.executemany("DELETE FROM lore_users WHERE lore_id = ?", params)
         await self._db.executemany("DELETE FROM lore_fts WHERE rowid = ?", params)
 
-    async def forget_entry(self, user_id: str, lore_id: int) -> bool:
-        """Kasuje jeden wpis, ale tylko jesli dotyczy tej osoby."""
+    async def forget_entry(self, lore_id: int) -> bool:
+        """Kasuje jeden wpis po numerze (z /pamiec)."""
         async with self._lock:
-            row = await self._fetchone(
-                "SELECT 1 FROM lore_users WHERE lore_id = ? AND user_id = ?", (lore_id, user_id)
-            )
+            row = await self._fetchone("SELECT 1 FROM lore WHERE id = ?", (lore_id,))
             if row is None:
                 return False
             await self._delete_lore([lore_id])

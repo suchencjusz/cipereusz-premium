@@ -1,8 +1,10 @@
 import asyncio
+import io
 import os
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -11,6 +13,7 @@ try:
     import httpx
     import openai
     from groq import RateLimitError
+    from PIL import Image
 
     from cipereusz_premium.bot import CipekBot
     from cipereusz_premium.config import load_config
@@ -37,6 +40,7 @@ class FakeChannel:
         self.id = channel_id
         self.past = past or []
         self.sent: list[str] = []
+        self.files: list = []
         self.history_args: dict = {}
         self.guild = SimpleNamespace(id=GUILD, me=object(), get_member=lambda _id: None)
 
@@ -44,10 +48,11 @@ class FakeChannel:
         return FakeTyping()
 
     def permissions_for(self, _member: object) -> SimpleNamespace:
-        return SimpleNamespace(send_messages=True)
+        return SimpleNamespace(send_messages=True, attach_files=True, view_channel=True)
 
-    async def send(self, content: str) -> None:
+    async def send(self, content: str, file: object = None) -> None:
         self.sent.append(content)
+        self.files += [file] if file is not None else []
 
     async def history(self, **kwargs: object):
         self.history_args = kwargs
@@ -59,8 +64,8 @@ class FakeChannel:
 
 
 def make_message(message_id: int, author, content: str, channel: FakeChannel, **extra) -> SimpleNamespace:
-    async def reply(text: str, mention_author: bool = True) -> None:
-        channel.sent.append(text)
+    async def reply(text: str, mention_author: bool = True, file: object = None) -> None:
+        await channel.send(text, file)
 
     defaults = dict(
         id=message_id, author=author, content=content, clean_content=content, channel=channel,
@@ -367,6 +372,252 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
             await self.bot.on_raw_reaction_remove(payload)
         self.assertEqual(await self.bot.memory.get_hits(GUILD), [])
 
+    def _ctx(self, author, channel: FakeChannel) -> SimpleNamespace:
+        responses: list = []
+
+        async def respond(content=None, **kwargs) -> None:
+            responses.append(content if content is not None else kwargs.get("embed"))
+
+        async def defer(**_kwargs) -> None: ...
+
+        return SimpleNamespace(
+            author=author, guild=channel.guild, channel=channel, respond=respond, defer=defer,
+            command=SimpleNamespace(reset_cooldown=mock.Mock()), responses=responses,
+        )
+
+    async def test_report_shrinks_log_when_request_is_too_large(self) -> None:
+        channel = FakeChannel(5)
+        channel.past = [make_message(i, ZENOBI, "x" * 200, channel) for i in range(1, 101)]
+
+        async def too_large():
+            raise openai.APIStatusError(
+                "Request too large for model",
+                response=httpx.Response(413, request=httpx.Request("POST", "http://x")),
+                body=None,
+            )
+
+        self.answers = [too_large, "linia\n" * 500]
+        ctx = self._ctx(ZENOBI, channel)
+        await self.bot.get_command("raport").callback(ctx, 100)
+
+        sizes = [len(r["messages"][1]["content"]) for r in self.requests]
+        self.assertGreater(sizes[0], sizes[1])
+        ctx.command.reset_cooldown.assert_not_called()
+        self.assertTrue(all(0 < len(text) <= 2000 for text in [*ctx.responses, *channel.sent]))
+        self.assertEqual(len(ctx.responses) + len(channel.sent), 2)
+
+    async def test_failed_report_does_not_use_cooldown(self) -> None:
+        channel = FakeChannel(5)
+        channel.past = [make_message(1, ZENOBI, "elo", channel)]
+
+        async def broken():
+            raise RuntimeError("api lezy")
+
+        self.answers = [broken]
+        ctx = self._ctx(ZENOBI, channel)
+        await self.bot.get_command("raport").callback(ctx, 200)
+        ctx.command.reset_cooldown.assert_called_once_with(ctx)
+        self.assertIn("RuntimeError", ctx.responses[0])
+
+    async def test_memory_of_someone_else_and_forget_only_for_admin(self) -> None:
+        channel = FakeChannel(5)
+        await self.bot.memory.save_profile("20", "Klakson", "trąbi na wszystkich")
+        await self.bot.memory.add_lore(GUILD, "przypal", "Klakson zatrąbił na policję", ["20"])
+        entry = (await self.bot.memory.user_lore(GUILD, ["20"]))[0]
+
+        ctx = self._ctx(ZENOBI, channel)
+        await self.bot.get_command("pamiec").callback(ctx, KLAKSON)
+        self.assertEqual(ctx.responses[0].title, "teczka: Klakson")
+        self.assertIn(f"**{entry.id}**", ctx.responses[0].description)
+
+        await self.bot.get_command("zapomnij").callback(ctx, str(entry.id), None)
+        await self.bot.get_command("zapomnij").callback(ctx, "wszystko", KLAKSON)
+        self.assertEqual(ctx.responses[1:], ["zapominac moze tylko admin bota"] * 2)
+        self.assertIsNotNone(await self.bot.memory.get_profile("20"))
+
+        admin = SimpleNamespace(id=self.bot.config.admin_user_id, display_name="admin", bot=False)
+        ctx = self._ctx(admin, channel)
+        await self.bot.get_command("zapomnij").callback(ctx, str(entry.id), None)
+        await self.bot.get_command("zapomnij").callback(ctx, "wszystko", KLAKSON)
+        self.assertEqual(await self.bot.memory.user_lore(GUILD, ["20"]), [])
+        self.assertIsNone(await self.bot.memory.get_profile("20"))
+
+
+    def _fake_openrouter(self, *answers: str) -> list[dict]:
+        """Openrouter odpowiadajacy po kolei podanymi tekstami; zwraca liste wyslanych zapytan."""
+        llm = self.bot.llm
+        llm.openrouter_model = llm.openrouter_memory_model = "z-ai/glm-5.3:free"
+        queue, sent = list(answers), []
+
+        def client(timeout=None):
+            async def create(**kwargs):
+                sent.append({**kwargs, "timeout": timeout})
+                message = SimpleNamespace(content=queue.pop(0), tool_calls=None)
+                return SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=None)
+
+            return SimpleNamespace(
+                chat=SimpleNamespace(completions=SimpleNamespace(create=create)),
+                with_options=lambda timeout: client(timeout),
+            )
+
+        llm.openrouter = client()
+        return sent
+
+    async def test_memory_goes_to_openrouter_first(self) -> None:
+        sent = self._fake_openrouter('{"people":[],"lore":[{"text":"z openroutera"}]}')
+        payload = await self.bot.llm.extract_memory("user_id=10 text=elo")
+        self.assertEqual(payload["lore"][0]["text"], "z openroutera")
+        self.assertEqual(self.requests, [])
+        self.assertEqual(sent[0]["timeout"], 90.0)
+        self.assertNotIn("response_format", sent[0])
+
+    async def test_memory_falls_back_to_groq_on_bad_json(self) -> None:
+        self._fake_openrouter("to nie json")
+        self.answers = ['{"people":[],"lore":[]}']
+        payload = await self.bot.llm.extract_memory("user_id=10 text=elo")
+        self.assertEqual(payload, {"people": [], "lore": []})
+        self.assertEqual(self.requests[0]["model"], self.bot.llm.memory_model)
+        # zly json to nie awaria modelu, rozmowy dalej ida przez openrouter
+        self.assertTrue(self.bot.llm._available("z-ai/glm-5.3:free"))
+
+    async def test_report_waits_longer_for_openrouter(self) -> None:
+        sent = self._fake_openrouter("raport z openroutera")
+        self.assertEqual(await self.bot.llm.generate_report("[12:00] Zenobi: elo"), "raport z openroutera")
+        self.assertEqual(sent[0]["timeout"], 90.0)
+        self.assertEqual(self.requests, [])
+
+    async def test_voice_reply_quotes_speech_and_speaks_the_same_text(self) -> None:
+        channel = FakeChannel(5)
+        session = SimpleNamespace(text_channel_id=5, guild=SimpleNamespace(id=GUILD), speak=mock.AsyncMock())
+        self.answers = ["pizza z ananasem to zbrodnia"]
+        with mock.patch.object(self.bot, "get_channel", return_value=channel):
+            await self.bot.reply_to_voice(session, ZENOBI, "cipku co myślisz o pizzy z ananasem")
+
+        self.assertIn("mówi do ciebie na kanale głosowym", self.requests[0]["messages"][-1]["content"])
+        self.assertEqual(channel.sent, ["> Zenobi: cipku co myślisz o pizzy z ananasem\npizza z ananasem to zbrodnia"])
+        session.speak.assert_awaited_once_with("pizza z ananasem to zbrodnia")
+
+        await self.bot.on_message(make_message(2**60, BOT, channel.sent[0], channel))
+        turns = [(turn.username, turn.content) for turn in self.bot.channel_history[5]]
+        self.assertEqual(turns, [
+            ("Zenobi", "cipku co myślisz o pizzy z ananasem"),
+            ("szary cipereuszek", "pizza z ananasem to zbrodnia"),
+        ])
+
+    async def _open_gallery(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.bot.gallery.directory = Path(directory.name)
+        self.bot.config.meme_reply_chance = 0
+        await self.bot.gallery.open()
+
+    @staticmethod
+    def _picture_message(message_id: int, author, content: str, channel: FakeChannel, color: str = "red", **extra):
+        buffer = io.BytesIO()
+        Image.new("RGB", (60, 40), color).save(buffer, "PNG")
+        data = buffer.getvalue()
+        attachment = SimpleNamespace(
+            content_type="image/png", filename="a.png", url="https://cdn.discordapp.com/a.png", size=len(data),
+            read=mock.AsyncMock(return_value=data),
+        )
+        return make_message(message_id, author, content, channel, attachments=[attachment], **extra)
+
+    async def test_archive_saves_author_caption_and_nsfw(self) -> None:
+        await self._open_gallery()
+        await self.bot.memory.save_profile("20", "Klakson", "trąbi")
+        channel = FakeChannel(5)
+        channel.is_nsfw = lambda: True
+        await self.bot.on_message(self._picture_message(1, ZENOBI, "patrzcie klakson na rowerze", channel))
+        await self.bot.on_message(self._picture_message(2, BOT, "moj mem", channel, "blue"))
+        await asyncio.gather(*self.bot._archive_tasks)
+        [picture] = await self.bot.gallery.find(GUILD)
+        self.assertEqual((picture.user_id, picture.caption, picture.nsfw, picture.people),
+                         ("10", "patrzcie klakson na rowerze", True, {"20"}))
+
+        # obrazki z linkow tylko przez podglad discorda, nigdy wprost z adresu podanego przez czlowieka
+        link = make_message(3, ZENOBI, "http://192.168.0.1/a.png", channel)
+        link.embeds = [SimpleNamespace(type="image", image=None, thumbnail=SimpleNamespace(
+            url="http://192.168.0.1/a.png", proxy_url="https://images-ext-1.discordapp.net/a.png"))]
+        with mock.patch.object(self.bot, "_download_image", mock.AsyncMock(return_value=None)) as download:
+            await self.bot._archive_images(link)
+        self.assertEqual(download.call_args.args[0], "https://images-ext-1.discordapp.net/a.png")
+
+    async def test_nsfw_and_private_pictures_stay_where_they_belong(self) -> None:
+        def place(channel_id: int, viewers: list, nsfw: bool = False):
+            return SimpleNamespace(
+                id=channel_id, type=discord.ChannelType.text, is_nsfw=lambda: nsfw, guild=guild,
+                overwrites={viewer: None for viewer in viewers},
+                permissions_for=lambda role: SimpleNamespace(view_channel=role in viewers),
+            )
+
+        class Viewer:
+            pass
+
+        everyone, staff, bob = Viewer(), Viewer(), Viewer()
+        guild = SimpleNamespace(roles=[everyone, staff])
+        public, adult = place(1, [everyone, staff]), place(2, [everyone, staff], nsfw=True)
+        private, other = place(3, [staff]), place(4, [everyone, staff])
+        only_bob = place(6, [bob])
+        guild.get_channel_or_thread = {c.id: c for c in (public, adult, private, other, only_bob)}.get
+        cases = [(public, other, True), (adult, public, False), (public, adult, True), (adult, adult, True),
+                 (private, public, False), (public, private, True), (private, private, True),
+                 (private, only_bob, False)]
+        for source, target, expected in cases:
+            with self.subTest(source=source.id, target=target.id):
+                picture = SimpleNamespace(channel_id=source.id, nsfw=source.is_nsfw())
+                self.assertEqual(self.bot._can_show(picture, target), expected)
+        self.assertFalse(self.bot._can_show(SimpleNamespace(channel_id=99, nsfw=False), public))
+
+    async def test_meme_tool_uses_archive_and_sends_file(self) -> None:
+        await self._open_gallery()
+        channel = FakeChannel(5)
+        await self.bot._archive_images(self._picture_message(1, KLAKSON, "moj rower", channel))
+        [picture] = await self.bot.gallery.find(GUILD)
+        self.answers = [("make_meme", f'{{"image_id":{picture.id},"text":"kiedy rower","font":"lobster","animation":"zoom"}}'), "prosze"]
+        await self.bot.on_message(make_message(2, ZENOBI, "zrób mema z klaksona", channel, mentions=[BOT]))
+        self.assertIn(f"- {picture.id}: bez opisu, wysłał(a): Klakson", self.requests[0]["messages"][0]["content"])
+        names = {schema["function"]["name"] for schema in self.requests[0]["tools"]}
+        self.assertIn("make_meme", names)
+        self.assertNotIn("send_image", names)
+        self.assertEqual((channel.sent, channel.files[0].filename), (["prosze"], "mem.gif"))
+        self.assertEqual(await self.bot.gallery.find(GUILD, rested=True), [])
+
+    async def test_meme_is_made_even_when_model_ignores_the_tool(self) -> None:
+        await self._open_gallery()
+        channel = FakeChannel(5)
+        message = self._picture_message(1, ZENOBI, "przerób to na mema", channel, mentions=[BOT])
+        self.answers = ["poniedziałek rano"]
+        await self.bot.on_message(message)
+        await asyncio.gather(*self.bot._archive_tasks)
+        self.assertEqual((channel.sent, channel.files[0].filename), ([""], "mem.jpg"))
+
+        self.answers = ["no śmieszny"]
+        await self.bot.on_message(make_message(2, ZENOBI, "fajny ten mem", channel, mentions=[BOT]))
+        self.assertEqual((channel.sent[-1], len(channel.files)), ("no śmieszny", 1))
+        self.assertNotIn("make_meme", str(self.requests[-1].get("tools")))
+
+    async def test_random_ping_can_be_a_meme(self) -> None:
+        await self._open_gallery()
+        self.bot.config.meme_random_chance = 1
+        self.bot.config.random_image_chance = 0
+        channel = FakeChannel(5)
+        await self.bot.on_message(self._picture_message(1, ZENOBI, "ja na rybach", channel))
+        await asyncio.gather(*self.bot._archive_tasks)
+        self.answers = ["bangers | trzesienie | ryba tez cie nie chce", "drugi raz bez mema"]
+        with mock.patch.object(self.bot, "get_channel", return_value=channel):
+            await self.bot._run_random_ping(channel.guild, channel)
+            await self.bot._run_random_ping(channel.guild, channel)
+        self.assertEqual(channel.sent, ["<@10>", "<@10> drugi raz bez mema"])
+        self.assertEqual([file.filename for file in channel.files], ["mem.gif"])
+
+    async def test_pictures_are_described_through_openrouter_only(self) -> None:
+        await self._open_gallery()
+        sent = self._fake_openrouter("Czerwony prostokąt.")
+        self.bot.llm.openrouter_vision_model = "google/gemma-4-31b-it:free"
+        await self.bot._archive_images(self._picture_message(1, ZENOBI, "", FakeChannel(5)))
+        await self.bot.describe_images.coro(self.bot)
+        self.assertEqual((await self.bot.gallery.find(GUILD))[0].description, "Czerwony prostokąt.")
+        self.assertEqual((sent[0]["model"], self.requests), ("google/gemma-4-31b-it:free", []))
 
 if __name__ == "__main__":
     unittest.main()

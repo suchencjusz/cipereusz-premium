@@ -10,6 +10,7 @@ from cipereusz_premium.text import (
     fold,
     mentions_name,
     speech_text,
+    split_message,
     truncate_words,
     worth_learning,
 )
@@ -95,6 +96,16 @@ class TestHistory(unittest.TestCase):
                 self.assertEqual(count_shared(content_words(first), content_words(second)), 1)
         self.assertEqual(count_shared(content_words("grzaniec"), content_words("minecraft")), 0)
 
+
+
+class TestSplitMessage(unittest.TestCase):
+    def test_every_chunk_fits_and_nothing_is_lost(self) -> None:
+        text = "krótka linia\n" + "słowo " * 600 + "\n" + "x" * 2500
+        chunks = split_message(text, limit=1900)
+        self.assertTrue(all(0 < len(chunk) <= 1900 for chunk in chunks))
+        self.assertEqual("".join(chunks).replace(" ", "").replace("\n", ""),
+                         text.replace(" ", "").replace("\n", ""))
+        self.assertEqual(split_message("  \n "), [])
 
 if __name__ == "__main__":
     unittest.main()

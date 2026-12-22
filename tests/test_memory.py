@@ -102,8 +102,8 @@ class TestMemory(unittest.IsolatedAsyncioTestCase):
         await self.store.save_hit(7, GUILD, "10", "elo", "spadaj", 3)
         first = (await self.store.user_lore(GUILD, ["10"]))[0]
 
-        self.assertFalse(await self.store.forget_entry("99", first.id))
-        self.assertTrue(await self.store.forget_entry("10", first.id))
+        self.assertTrue(await self.store.forget_entry(first.id))
+        self.assertFalse(await self.store.forget_entry(first.id))
         self.assertEqual(await self.store.forget_user("10"), 1)
         self.assertEqual(set((await self.store.get_stats()).values()), {0})
         self.assertEqual(await self.store.search_lore(GUILD, "frytki telefon"), [])

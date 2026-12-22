@@ -1,0 +1,129 @@
+import io
+import unittest
+import wave
+from array import array
+from types import SimpleNamespace
+from unittest import mock
+
+try:
+    from cipereusz_premium.stt import STT_PROMPT, SpeechToText, addresses_bot, to_wav, to_whisper_audio
+    from cipereusz_premium.voice import SpeechCollector, VoiceSession
+except ImportError as exc:
+    raise unittest.SkipTest(f"brak zaleznosci: {exc}")
+
+ZENOBI = SimpleNamespace(id=10, display_name="Zenobi", bot=False)
+
+
+def pcm(seconds: float, level: int) -> bytes:
+    """Stereo 48 kHz o stalej glosnosci."""
+    return array("h", [level, -level] * int(48000 * seconds)).tobytes()
+
+
+class TestAddressesBot(unittest.TestCase):
+    def test_only_direct_address(self) -> None:
+        for text in ("cipereuszu co tam", "hej cipuś", "Cipek, powiedz coś", "cypereusz słyszysz",
+                     "cipusiu", "dzięki cipku", "Cipereusz!"):
+            with self.subTest(text=text):
+                self.assertTrue(addresses_bot(text))
+        for text in ("ale cipka", "co za cipa", "precyzyjny", "", "dziękuję za obejrzenie"):
+            with self.subTest(text=text):
+                self.assertFalse(addresses_bot(text))
+
+
+class TestSpeechCollector(unittest.TestCase):
+    def test_cuts_speech_after_silence_and_skips_noise(self) -> None:
+        collector = SpeechCollector()
+        collector.feed(ZENOBI, pcm(0.3, 50), now=0.0)  # szum przed mowa nie zaczyna wypowiedzi
+        self.assertEqual(collector.ready(5.0), [])
+
+        for step in range(50):  # sekunda mowy w ramkach po 20 ms
+            collector.feed(ZENOBI, pcm(0.02, 3000), now=step * 0.02)
+        self.assertEqual(collector.ready(1.2), [])  # jeszcze za krotka cisza
+        [(user, audio)] = collector.ready(2.0)
+        self.assertIs(user, ZENOBI)
+        self.assertAlmostEqual(len(audio) / (48000 * 4), 1.0, places=2)
+
+    def test_too_short_is_dropped_and_too_long_is_cut(self) -> None:
+        collector = SpeechCollector()
+        collector.feed(ZENOBI, pcm(0.3, 3000), now=0.0)
+        self.assertEqual(collector.ready(2.0), [])
+        collector.feed(ZENOBI, pcm(16, 3000), now=10.0)
+        self.assertEqual(len(collector.ready(10.0)), 1)
+
+    def test_zeros_mean_broken_decryption(self) -> None:
+        collector = SpeechCollector()
+        collector.feed(ZENOBI, pcm(20, 0), now=0.0)
+        self.assertTrue(collector.looks_encrypted())
+
+    def test_wav_is_mono(self) -> None:
+        with wave.open(io.BytesIO(to_wav(pcm(1, 1000)))) as wav:
+            self.assertEqual((wav.getnchannels(), wav.getframerate(), wav.getnframes()), (1, 48000, 48000))
+
+
+class TestSpeechToText(unittest.IsolatedAsyncioTestCase):
+    def _stt(self, mode: str, local: str, groq: str | Exception) -> SpeechToText:
+        config = SimpleNamespace(
+            voice_stt=mode, voice_stt_language="pl", voice_stt_local_model="base",
+            voice_stt_threads=2, voice_stt_model_dir="/tmp",
+        )
+        groq_mock = mock.AsyncMock(side_effect=groq) if isinstance(groq, Exception) else mock.AsyncMock(return_value=groq)
+        stt = SpeechToText(config, SimpleNamespace(transcribe_audio=groq_mock))
+        if stt.local is not None:
+            stt.local.transcribe = mock.AsyncMock(return_value=local)
+        return stt
+
+    async def test_hybrid_sends_to_groq_only_speech_for_bot(self) -> None:
+        stt = self._stt("hybrid", local="no i co z tą pizzą", groq="nie powinno")
+        self.assertEqual(await stt.hear(pcm(1, 3000)), "")
+        stt.llm.transcribe_audio.assert_not_awaited()
+
+        stt = self._stt("hybrid", local="cipereuszu co ty na pizze", groq="Cipereuszu, co ty na pizzę?")
+        self.assertEqual(await stt.hear(pcm(1, 3000)), "Cipereuszu, co ty na pizzę?")
+        self.assertEqual(stt.llm.transcribe_audio.call_args.kwargs["prompt"], STT_PROMPT)
+
+        stt = self._stt("hybrid", local="cipek co tam", groq=RuntimeError("limit"))
+        self.assertEqual(await stt.hear(pcm(1, 3000)), "cipek co tam")
+
+    async def test_local_and_groq_modes(self) -> None:
+        stt = self._stt("local", local="cipek co tam", groq="nie powinno")
+        self.assertEqual(await stt.hear(pcm(1, 3000)), "cipek co tam")
+        stt.llm.transcribe_audio.assert_not_awaited()
+
+        stt = self._stt("groq", local="", groq="cipku słyszysz")
+        self.assertIsNone(stt.local)
+        self.assertEqual(await stt.hear(pcm(1, 3000)), "cipku słyszysz")
+
+        for heard in ("no i co", STT_PROMPT):
+            stt = self._stt("groq", local="", groq=heard)
+            self.assertEqual(await stt.hear(pcm(1, 3000)), "")
+
+    def test_whisper_audio_is_16khz_mono(self) -> None:
+        audio = to_whisper_audio(pcm(1, 16384))
+        self.assertEqual(len(audio), 16000)
+        self.assertAlmostEqual(float(abs(audio).max()), 0.5, places=3)
+
+
+class TestVoiceSession(unittest.IsolatedAsyncioTestCase):
+    def _session(self, heard: str) -> VoiceSession:
+        bot = SimpleNamespace(stt=SimpleNamespace(hear=mock.AsyncMock(return_value=heard)), reply_to_voice=mock.AsyncMock())
+        return VoiceSession(bot, SimpleNamespace(id=1), text_channel_id=5)
+
+    async def test_replies_only_when_addressed(self) -> None:
+        session = self._session("cipereuszu co sądzisz o pizzy")
+        await session.handle_speech(ZENOBI, pcm(1, 3000))
+        session.bot.reply_to_voice.assert_awaited_once_with(session, ZENOBI, "cipereuszu co sądzisz o pizzy")
+        self.assertFalse(session.busy)
+
+        session = self._session("")
+        await session.handle_speech(ZENOBI, pcm(1, 3000))
+        session.bot.reply_to_voice.assert_not_awaited()
+
+    async def test_busy_bot_does_not_even_transcribe(self) -> None:
+        session = self._session("cipek")
+        session.busy = True
+        await session.handle_speech(ZENOBI, pcm(1, 3000))
+        session.bot.stt.hear.assert_not_awaited()
+
+
+if __name__ == "__main__":
+    unittest.main()

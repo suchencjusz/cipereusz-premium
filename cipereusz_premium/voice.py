@@ -3,11 +3,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import re
 import tempfile
+import threading
 import time
-import unicodedata
-from typing import TYPE_CHECKING
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
 
 import discord
 
@@ -16,6 +16,7 @@ try:
 except ImportError:  # pragma: no cover - biblioteka jest opcjonalna
     edge_tts = None  # type: ignore[assignment]
 
+from .stt import SAMPLE_RATE, peak
 from .text import speech_text
 
 if TYPE_CHECKING:
@@ -25,56 +26,103 @@ log = logging.getLogger(__name__)
 
 VOICE_STACK_AVAILABLE = edge_tts is not None
 
-# UWAGA - dlaczego tu nie ma nasluchiwania kanalu:
-#
-# Od 2 marca 2026 Discord wymusza szyfrowanie end-to-end (DAVE) na wszystkich
-# kanalach glosowych. py-cord sam, oficjalnie, w runtime ostrzega:
-# "Voice reception is currently broken due to Discord's DAVE (End-to-End
-# Encryption) protocol" (https://github.com/Pycord-Development/pycord/issues/3139).
-# Proba uzycia discord.sinks.Sink do odbioru audio konczy sie tam bledami
-# (m.in. AttributeError w wewnetrznym routerze biblioteki). To nie jest cos,
-# co da sie obejsc po naszej stronie - trzeba czekac az py-cord to naprawi.
-#
-# Zamiast tego: bot dolacza do kanalu i odpowiada glosem, gdy ktos NAPISZE
-# slowo-klucz na czacie tekstowym (patrz CipekBot.on_message) - to jedyna
-# czesc pomyslu ktora da sie dzisiaj zrealizowac niezawodnie, bo wysylanie
-# dzwieku (TTS) dziala normalnie, dotkniety jest tylko odbior.
+# Odbior glosu dziala z py-cord z PR #3159 (obsluga szyfrowania DAVE przy odbiorze).
+# Wydany py-cord 2.8.1 tego nie umie i zamiast mowy dostaje cisze, dlatego
+# SpeechCollector ostrzega w logu, gdy przychodzi sam dzwiek o zerowej glosnosci.
+
+_BYTES_PER_SECOND = SAMPLE_RATE * 2 * 2
+# po tylu sekundach ciszy wypowiedz sie konczy
+_SILENCE_AFTER = 0.8
+# krotsze wypowiedzi (chrzakniecie, klik) nie ida do rozpoznawania mowy
+_MIN_SPEECH = 0.6
+# dluzsze sa ciete, zeby jedna osoba nie blokowala odpowiedzi w nieskonczonosc
+_MAX_SPEECH = 15.0
+# glosnosc probki (int16), ponizej ktorej to cisza albo szum
+_LOUD = 600
+# ile wypowiedzi moze czekac na rozpoznanie; reszta przepada, zeby bot nie odpowiadal z opoznieniem
+_MAX_WAITING = 3
 
 
-def _normalize(text: str) -> str:
-    text = text.lower().strip()
-    text = "".join(ch for ch in unicodedata.normalize("NFKD", text) if not unicodedata.combining(ch))
-    return text
+@dataclass(slots=True)
+class _Speech:
+    user: Any
+    pcm: bytearray = field(default_factory=bytearray)
+    voiced: float = 0.0
+    last_voice: float = 0.0
 
 
-def contains_trigger(text: str, triggers: list[str]) -> bool:
-    """Sprawdza czy tekst zawiera jedno ze slow-kluczy (np. cipek/cipereusz),
-    tolerujac polskie odmiany przez przypadki (cipku, cipka, cipereuszu...).
+class SpeechCollector:
+    """Skleja dzwiek kazdej osoby w wypowiedzi: od pierwszego glosu do chwili ciszy.
+
+    feed() wola watek odbioru py-corda, ready() petla asyncio, stad blokada.
     """
-    if not text or not triggers:
-        return False
 
-    normalized = _normalize(text)
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._speech: dict[int, _Speech] = {}
+        self.received = 0.0
+        self.silent = 0.0
 
-    for trigger in triggers:
-        stem = _normalize(trigger)
-        if not stem:
-            continue
-        prefix = stem[:-1] if len(stem) > 4 else stem
-        pattern = re.compile(rf"\b{re.escape(prefix)}\w*", re.UNICODE)
-        if pattern.search(normalized):
-            return True
+    def feed(self, user: Any, pcm: bytes, now: float) -> None:
+        seconds = len(pcm) / _BYTES_PER_SECOND
+        level = peak(pcm)
+        loud = level >= _LOUD
+        with self._lock:
+            self.received += seconds
+            if level == 0:
+                self.silent += seconds
+            speech = self._speech.get(user.id)
+            if speech is None:
+                if not loud:
+                    return
+                speech = self._speech[user.id] = _Speech(user)
+            speech.pcm.extend(pcm)
+            if loud:
+                speech.voiced += seconds
+                speech.last_voice = now
 
-    return False
+    def ready(self, now: float) -> list[tuple[Any, bytes]]:
+        """Zakonczone wypowiedzi; za krotkie odrzuca."""
+        done: list[tuple[Any, bytes]] = []
+        with self._lock:
+            for user_id, speech in list(self._speech.items()):
+                too_long = len(speech.pcm) >= _MAX_SPEECH * _BYTES_PER_SECOND
+                if now - speech.last_voice < _SILENCE_AFTER and not too_long:
+                    continue
+                del self._speech[user_id]
+                if speech.voiced >= _MIN_SPEECH:
+                    done.append((speech.user, bytes(speech.pcm)))
+        return done
+
+    def looks_encrypted(self) -> bool:
+        """Kilkanascie sekund samych zer: odszyfrowanie (DAVE) nie dziala."""
+        return self.received >= 15 and self.silent >= self.received * 0.99
+
+
+class _ListenSink(discord.sinks.Sink):
+    """Przekazuje dzwiek ludzi (nie botow) do SpeechCollector, nic nie zapisuje na dysk."""
+
+    def __init__(self, collector: SpeechCollector) -> None:
+        super().__init__()
+        self.collector = collector
+
+    def write(self, data: Any, user: Any) -> None:
+        if user is None or getattr(user, "bot", False):
+            return
+        pcm = getattr(data, "pcm", data)
+        if pcm:
+            self.collector.feed(user, pcm, time.monotonic())
+
+    def cleanup(self) -> None:
+        self.finished = True
 
 
 class VoiceSession:
-    """Zarzadza jedna sesja "cipka na kanale glosowym" dla jednej gildii.
+    """Jedna sesja bota na kanale glosowym w jednej gildii.
 
-    Odbior/transkrypcja mowy jest WYLACZONA (patrz komentarz na gorze pliku -
-    zepsute w py-cord przez DAVE). Sesja obsluguje polaczenie/rozlaczenie
-    oraz mowienie odpowiedzi (Groq LLM + edge-tts), wyzwalane z tekstu na
-    czacie, nie z glosu.
+    Bot slucha kanalu od razu po dolaczeniu, zamienia wypowiedzi na tekst
+    i odpowiada (na czat i glosem) tylko tym, ktorzy zwracaja sie do niego po imieniu.
+    Naraz jedna odpowiedz: kiedy bot odpowiada albo mowi, nowe wypowiedzi pomija.
     """
 
     def __init__(self, bot: "CipekBot", guild: discord.Guild, text_channel_id: int) -> None:
@@ -83,10 +131,19 @@ class VoiceSession:
         self.text_channel_id = text_channel_id
         self.voice_client: discord.VoiceClient | None = None
         self.channel: discord.VoiceChannel | None = None
+        self.collector = SpeechCollector()
+        self.busy = False
+        self._listen_task: asyncio.Task | None = None
+        self._waiting = 0
+        self._warned = False
 
     @property
     def config(self):
         return self.bot.config
+
+    @property
+    def listening(self) -> bool:
+        return self._listen_task is not None and not self._listen_task.done()
 
     async def connect(self, channel: discord.VoiceChannel) -> None:
         if edge_tts is None:
@@ -96,8 +153,25 @@ class VoiceSession:
         self.channel = channel
         log.info("voice: dolaczono do kanalu '%s' (%s) na gildii %s", channel.name, channel.id, self.guild.id)
 
+        if self.config.voice_listen:
+            try:
+                self.voice_client.start_recording(_ListenSink(self.collector))
+            except Exception:
+                log.exception("voice: nie udalo sie wlaczyc nasluchiwania, zostaje tylko mowienie")
+            else:
+                self._listen_task = asyncio.create_task(self._listen_loop())
+                asyncio.create_task(self.bot.stt.warm_up())
+
     async def disconnect(self) -> None:
+        if self._listen_task is not None:
+            self._listen_task.cancel()
+            self._listen_task = None
         if self.voice_client is not None:
+            try:
+                if self.voice_client.is_recording():
+                    self.voice_client.stop_recording()
+            except Exception:
+                log.debug("voice: blad przy wylaczaniu nasluchiwania", exc_info=True)
             try:
                 await self.voice_client.disconnect(force=True)
             except Exception:
@@ -107,15 +181,43 @@ class VoiceSession:
         self.channel = None
         log.info("voice: opuszczono kanal glosowy na gildii %s", self.guild.id)
 
+    # --- sluchanie -------------------------------------------------------------
+
+    async def _listen_loop(self) -> None:
+        while self.voice_client is not None:
+            await asyncio.sleep(0.2)
+            for user, pcm in self.collector.ready(time.monotonic()):
+                if not self.busy:
+                    asyncio.create_task(self.handle_speech(user, pcm))
+            if not self._warned and self.collector.looks_encrypted():
+                self._warned = True
+                log.warning("voice: przychodzi sama cisza, odszyfrowanie glosu (DAVE) chyba nie dziala")
+
+    async def handle_speech(self, user: Any, pcm: bytes) -> None:
+        """Rozpoznaje wypowiedz i odpowiada, jesli byla do bota."""
+        if self.busy or self._waiting >= _MAX_WAITING:
+            return
+        self._waiting += 1
+        try:
+            text = await self.bot.stt.hear(pcm)
+        except Exception:
+            log.warning("voice: rozpoznawanie mowy nieudane", exc_info=True)
+            return
+        finally:
+            self._waiting -= 1
+
+        if not text or self.busy:
+            return
+        self.busy = True
+        try:
+            await self.bot.reply_to_voice(self, user, text)
+        except Exception:
+            log.exception("voice: odpowiedz na glos nieudana")
+        finally:
+            self.busy = False
+
     # --- mowienie odpowiedzi -------------------------------------------------
-    #
-    # UWAGA: nie ma tu juz osobnej generacji odpowiedzi "do mowienia". Kiedys
-    # bylo tak, ze respond_to_text() samo pytalo LLM o oddzielna, krotsza
-    # odpowiedz - w efekcie to co bot mowil na glos i to co pisal na czacie
-    # nie mialo ze soba nic wspolnego (dwie niezalezne generacje). Teraz
-    # CipekBot._reply_to_mention() generuje JEDNA odpowiedz, wysyla ja na
-    # czat i - jesli warunki sie zgadzaja (autor faktycznie jest na kanale
-    # glosowym) - wola ponizsze speak() z DOKLADNIE tym samym tekstem.
+    # na glos idzie dokladnie ten sam tekst co na czat, bez osobnej generacji
 
     async def speak(self, text: str) -> bool:
         text = speech_text(text)

@@ -61,6 +61,18 @@ class TestBuildPersona(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertNotIn("TWÓJ KONIK", build_persona(text, now=self.day))
 
+    def test_question_about_abilities_is_answered_instead_of_deflected(self) -> None:
+        for now in (self.day, self.night):
+            for text in ("jakie masz toole?", "jakie masz narzędzia", "co ty w ogóle umiesz", "co potrafisz"):
+                with self.subTest(text=text):
+                    prompt = build_persona(text, now=now)
+                    self.assertIn("KTOŚ PYTA, CO UMIESZ", prompt)
+                    self.assertNotIn("TWÓJ KONIK", prompt)
+            prompt = build_persona("co tam", now=now)
+            self.assertIn("PYTANIA I PROŚBY", prompt)
+            self.assertNotIn("CO UMIESZ", prompt)
+            self.assertIn("oskarżenie o bycie botem", build_persona("jesteś botem", now=now))
+
     def test_night_always_has_limits_and_backs_off(self) -> None:
         self.assertIn("niepełnoletnich", build_persona("siema", now=self.night))
         self.assertIn("ktoś ma dość", build_persona("przestań już", now=self.night))

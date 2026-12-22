@@ -25,6 +25,7 @@ import sys
 import discord
 from discord.ext import bridge, commands, tasks
 from dotenv import load_dotenv
+from groq import RateLimitError
 
 from .config import BotConfig, load_config
 from .persona import (
@@ -106,6 +107,7 @@ _STAR_EMOJI = "⭐"
 _STAR_THRESHOLD = 2
 _HIT_MAX_CHARS = 250
 _EMPTY_REPLY = "no i sie zesralo"
+_BUSY_REPLY = "za dużo was naraz i zabrakło mi tchu, zapytaj jeszcze raz za minutę"
 # prosba o mema, a nie samo slowo "mem" w rozmowie
 _MEME_REQUEST_RE = re.compile(
     r"\b(?:zrob|rob|przerob|stworz|wygeneruj|generuj|daj|dawaj|wrzuc|wyslij|poka|zapodaj|machnij)\w*\b.{0,40}\bmem(?:a|y|ik\w*|em|ow)?\b"
@@ -128,6 +130,7 @@ class ToolContext:
     # obrazki, z ktorych model moze zrobic mema; 0 to obrazek z samej rozmowy
     pictures: dict[int, Picture] = field(default_factory=dict)
     chat_image: bytes | None = None
+    chat_image_note: str = "obrazek z tej rozmowy"
     meme: tuple[bytes, str] | None = None
     meme_picture_id: int = 0
 
@@ -194,6 +197,8 @@ class CipekBot(bridge.Bot):
             openrouter_model=config.openrouter_model,
             openrouter_vision_model=config.openrouter_vision_model,
             openrouter_memory_model=config.openrouter_memory_model,
+            openrouter_backup_models=config.openrouter_backup_models,
+            openrouter_vision_backup_models=config.openrouter_vision_backup_models,
         )
         self.stt = SpeechToText(config, self.llm)
         self.recent_messages: dict[int, deque[MessageRecord]] = defaultdict(
@@ -932,7 +937,7 @@ class CipekBot(bridge.Bot):
         if not text:
             return None
         is_self = self.user is not None and message.author.id == self.user.id
-        if is_self and text == _EMPTY_REPLY:
+        if is_self and text in (_EMPTY_REPLY, _BUSY_REPLY):
             # tekst awaryjny w historii uczylby model odpowiadac byle czym
             return None
         return ChatTurn(message.id, message.author.display_name, text, is_self)
@@ -1052,6 +1057,10 @@ class CipekBot(bridge.Bot):
                     or [str(target_id)], topic, limit=6,
                 )
             }
+            if meme_asked and not context.pictures and image_bytes is None:
+                # puste archiwum: mem na gifie z kranusa, ktory model tez musi zobaczyc
+                context.chat_image, image_bytes = await self._kranus_picture(channel)
+                context.chat_image_note = "obrazek, który widzisz, sam go wybrałeś, rozmówca go nie wysłał"
         if context.pictures or context.chat_image is not None:
             if meme_asked:
                 tools = [schema for schema in tools if schema["function"]["name"] != "send_image"]
@@ -1134,18 +1143,24 @@ class CipekBot(bridge.Bot):
                 if image_bytes is None and not is_own:
                     image_bytes = await self._first_image_bytes(referenced)
 
-            draft = await self._compose(
-                message.channel,
-                guild_id,
-                target_id=message.author.id,
-                target_name=message.author.display_name,
-                prompt=f"{prompt}\n{REPLY_REMINDER}",
-                message_text=content,
-                topic=topic,
-                mentioned=[user.id for user in message.mentions],
-                before_id=message.id,
-                image_bytes=image_bytes,
-            )
+            try:
+                draft = await self._compose(
+                    message.channel,
+                    guild_id,
+                    target_id=message.author.id,
+                    target_name=message.author.display_name,
+                    prompt=f"{prompt}\n{REPLY_REMINDER}",
+                    message_text=content,
+                    topic=topic,
+                    mentioned=[user.id for user in message.mentions],
+                    before_id=message.id,
+                    image_bytes=image_bytes,
+                )
+            except RateLimitError:
+                # wszystkie modele maja limit; lepiej to powiedziec niz milczec
+                log.warning("brak wolnego modelu, odpowiadam zastepczo")
+                await message.reply(_BUSY_REPLY, mention_author=False)
+                return
 
         if not draft.text and not draft.image_url and draft.meme is None:
             draft.text = _EMPTY_REPLY
@@ -1355,6 +1370,21 @@ class CipekBot(bridge.Bot):
                     break
         return found
 
+    async def _kranus_picture(self, channel: Any) -> tuple[bytes | None, bytes | None]:
+        """Losowy gif z kranusa i jego pierwsza klatka dla modelu; (None, None), gdy sie nie da."""
+        guild = getattr(channel, "guild", None)
+        if guild is None or (guild.me is not None and not channel.permissions_for(guild.me).attach_files):
+            return None, None
+        for _ in range(3):
+            data = await self._fetch_image_bytes(await self._pick_image_url(guild.id, source="kranus"))
+            if data is None:
+                continue
+            try:
+                return data, await asyncio.to_thread(thumbnail, data)
+            except Exception:
+                log.info("memy: nie da sie odczytac gifa z kranusa", exc_info=True)
+        return None, None
+
     @staticmethod
     def _meme_section(context: ToolContext, asked: bool) -> str:
         lines = [
@@ -1362,7 +1392,7 @@ class CipekBot(bridge.Bot):
             + ("rozmówca chce mema, więc go użyj):" if asked else "użyj tylko, gdy masz naprawdę dobry pomysł):")
         ]
         if context.chat_image is not None:
-            lines.append("- 0: obrazek z tej rozmowy")
+            lines.append(f"- 0: {context.chat_image_note}")
         lines += [f"- {picture.id}: {truncate_words(picture.about, 220)}" for picture in context.pictures.values()]
         return "\n".join(lines)
 

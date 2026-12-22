@@ -4,6 +4,11 @@ import os
 from dataclasses import dataclass
 
 
+def _env_list(name: str, default: str) -> tuple[str, ...]:
+    """Lista po przecinku; pusta wartosc w .env wylacza domyslna."""
+    return tuple(item.strip() for item in os.getenv(name, default).split(",") if item.strip())
+
+
 def _env_bool(name: str, default: bool) -> bool:
     value = os.getenv(name)
     if value is None:
@@ -23,6 +28,8 @@ class BotConfig:
     openrouter_model: str
     openrouter_vision_model: str
     openrouter_memory_model: str
+    openrouter_backup_models: tuple[str, ...]
+    openrouter_vision_backup_models: tuple[str, ...]
     database_path: str
     random_reply_chance: float
     idle_seconds: int
@@ -131,6 +138,12 @@ def load_config() -> BotConfig:
         openrouter_model=os.getenv("OPENROUTER_MODEL", "").strip(),
         openrouter_vision_model=os.getenv("OPENROUTER_VISION_MODEL", "").strip(),
         openrouter_memory_model=os.getenv("OPENROUTER_MEMORY_MODEL", "").strip(),
+        openrouter_backup_models=_env_list(
+            "OPENROUTER_BACKUP_MODELS", "nvidia/nemotron-3-ultra-550b-a55b:free,recursive/flint-v1.1:free"
+        ),
+        openrouter_vision_backup_models=_env_list(
+            "OPENROUTER_VISION_BACKUP_MODELS", "google/gemma-4-26b-a4b-it:free,particle-ai/particle-1:free"
+        ),
         database_path=database_path,
         random_reply_chance=float(os.getenv("RANDOM_REPLY_CHANCE", "0.05")),
         idle_seconds=int(os.getenv("IDLE_SECONDS", "7200")),

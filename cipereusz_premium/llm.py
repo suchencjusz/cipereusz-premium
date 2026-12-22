@@ -106,6 +106,11 @@ _REPORT_SIZES = (12000, 7000, 4000)
 _REPORT_MAX_TOKENS = 2500
 # za maly limit ucina json w polowie i cala partia wiadomosci przepada
 _MEMORY_MAX_TOKENS = 2000
+_DESCRIBE_PROMPT = (
+    "Opisz obrazek jednym zdaniem po polsku, najwyżej 25 słów: kto lub co na nim jest i co się dzieje. "
+    "Jeśli jest na nim napis, przepisz go dosłownie w cudzysłowie. Nie zgaduj, kim są prawdziwe osoby. "
+    "Napisz sam opis."
+)
 
 
 def _too_large(exc: Exception) -> bool:
@@ -395,6 +400,40 @@ class GroqService:
             max_tokens=max_tokens,
             tools=tools,
         )
+
+    @property
+    def can_describe(self) -> bool:
+        """Czy model od opisow nie odpoczywa akurat po bledzie albo limicie."""
+        use_free = self.openrouter is not None and self.openrouter_vision_model
+        return self._available(self.openrouter_vision_model if use_free else self.vision_model)
+
+    async def describe_image(self, jpeg: bytes) -> str:
+        """Jedno zdanie o obrazku do archiwum; pusty tekst, gdy sie nie udalo.
+
+        Z ustawionym OPENROUTER_VISION_MODEL nie siega po groqa: opis moze poczekac, limit rozmow nie.
+        """
+        url = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
+        messages = [{"role": "user", "content": [
+            {"type": "text", "text": _DESCRIBE_PROMPT}, {"type": "image_url", "image_url": {"url": url}},
+        ]}]
+        self.stats.vision_requests += 1
+        if self.openrouter is not None and self.openrouter_vision_model:
+            response = await self._ask_free(
+                self.openrouter_vision_model, 150, _SLOW_TIMEOUT, messages=messages, temperature=0.2
+            )
+        else:
+            try:
+                response = await self.client.with_options(max_retries=0).chat.completions.create(
+                    model=self.vision_model, messages=messages, temperature=0.2, **groq_options(self.vision_model, 150)
+                )
+            except Exception as exc:
+                self._pause(self.vision_model, exc)
+                response = None
+        if response is None:
+            self.stats.failures += 1
+            return ""
+        self._accumulate_usage(getattr(response, "usage", None))
+        return " ".join(strip_think(response.choices[0].message.content or "").split())[:400]
 
     async def generate_report(self, transcript: str) -> str:
         """Raport z logu czatu: ta sama kolejnosc modeli co rozmowa (openrouter, groq, zapasowy).

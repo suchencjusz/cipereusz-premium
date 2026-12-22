@@ -1,8 +1,10 @@
 import asyncio
+import io
 import os
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -11,6 +13,7 @@ try:
     import httpx
     import openai
     from groq import RateLimitError
+    from PIL import Image
 
     from cipereusz_premium.bot import CipekBot
     from cipereusz_premium.config import load_config
@@ -37,6 +40,7 @@ class FakeChannel:
         self.id = channel_id
         self.past = past or []
         self.sent: list[str] = []
+        self.files: list = []
         self.history_args: dict = {}
         self.guild = SimpleNamespace(id=GUILD, me=object(), get_member=lambda _id: None)
 
@@ -44,10 +48,11 @@ class FakeChannel:
         return FakeTyping()
 
     def permissions_for(self, _member: object) -> SimpleNamespace:
-        return SimpleNamespace(send_messages=True)
+        return SimpleNamespace(send_messages=True, attach_files=True, view_channel=True)
 
-    async def send(self, content: str) -> None:
+    async def send(self, content: str, file: object = None) -> None:
         self.sent.append(content)
+        self.files += [file] if file is not None else []
 
     async def history(self, **kwargs: object):
         self.history_args = kwargs
@@ -59,8 +64,8 @@ class FakeChannel:
 
 
 def make_message(message_id: int, author, content: str, channel: FakeChannel, **extra) -> SimpleNamespace:
-    async def reply(text: str, mention_author: bool = True) -> None:
-        channel.sent.append(text)
+    async def reply(text: str, mention_author: bool = True, file: object = None) -> None:
+        await channel.send(text, file)
 
     defaults = dict(
         id=message_id, author=author, content=content, clean_content=content, channel=channel,
@@ -498,6 +503,121 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
             ("Zenobi", "cipku co myślisz o pizzy z ananasem"),
             ("szary cipereuszek", "pizza z ananasem to zbrodnia"),
         ])
+
+    async def _open_gallery(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.bot.gallery.directory = Path(directory.name)
+        self.bot.config.meme_reply_chance = 0
+        await self.bot.gallery.open()
+
+    @staticmethod
+    def _picture_message(message_id: int, author, content: str, channel: FakeChannel, color: str = "red", **extra):
+        buffer = io.BytesIO()
+        Image.new("RGB", (60, 40), color).save(buffer, "PNG")
+        data = buffer.getvalue()
+        attachment = SimpleNamespace(
+            content_type="image/png", filename="a.png", url="https://cdn.discordapp.com/a.png", size=len(data),
+            read=mock.AsyncMock(return_value=data),
+        )
+        return make_message(message_id, author, content, channel, attachments=[attachment], **extra)
+
+    async def test_archive_saves_author_caption_and_nsfw(self) -> None:
+        await self._open_gallery()
+        await self.bot.memory.save_profile("20", "Klakson", "trąbi")
+        channel = FakeChannel(5)
+        channel.is_nsfw = lambda: True
+        await self.bot.on_message(self._picture_message(1, ZENOBI, "patrzcie klakson na rowerze", channel))
+        await self.bot.on_message(self._picture_message(2, BOT, "moj mem", channel, "blue"))
+        await asyncio.gather(*self.bot._archive_tasks)
+        [picture] = await self.bot.gallery.find(GUILD)
+        self.assertEqual((picture.user_id, picture.caption, picture.nsfw, picture.people),
+                         ("10", "patrzcie klakson na rowerze", True, {"20"}))
+
+        # obrazki z linkow tylko przez podglad discorda, nigdy wprost z adresu podanego przez czlowieka
+        link = make_message(3, ZENOBI, "http://192.168.0.1/a.png", channel)
+        link.embeds = [SimpleNamespace(type="image", image=None, thumbnail=SimpleNamespace(
+            url="http://192.168.0.1/a.png", proxy_url="https://images-ext-1.discordapp.net/a.png"))]
+        with mock.patch.object(self.bot, "_download_image", mock.AsyncMock(return_value=None)) as download:
+            await self.bot._archive_images(link)
+        self.assertEqual(download.call_args.args[0], "https://images-ext-1.discordapp.net/a.png")
+
+    async def test_nsfw_and_private_pictures_stay_where_they_belong(self) -> None:
+        def place(channel_id: int, viewers: list, nsfw: bool = False):
+            return SimpleNamespace(
+                id=channel_id, type=discord.ChannelType.text, is_nsfw=lambda: nsfw, guild=guild,
+                overwrites={viewer: None for viewer in viewers},
+                permissions_for=lambda role: SimpleNamespace(view_channel=role in viewers),
+            )
+
+        class Viewer:
+            pass
+
+        everyone, staff, bob = Viewer(), Viewer(), Viewer()
+        guild = SimpleNamespace(roles=[everyone, staff])
+        public, adult = place(1, [everyone, staff]), place(2, [everyone, staff], nsfw=True)
+        private, other = place(3, [staff]), place(4, [everyone, staff])
+        only_bob = place(6, [bob])
+        guild.get_channel_or_thread = {c.id: c for c in (public, adult, private, other, only_bob)}.get
+        cases = [(public, other, True), (adult, public, False), (public, adult, True), (adult, adult, True),
+                 (private, public, False), (public, private, True), (private, private, True),
+                 (private, only_bob, False)]
+        for source, target, expected in cases:
+            with self.subTest(source=source.id, target=target.id):
+                picture = SimpleNamespace(channel_id=source.id, nsfw=source.is_nsfw())
+                self.assertEqual(self.bot._can_show(picture, target), expected)
+        self.assertFalse(self.bot._can_show(SimpleNamespace(channel_id=99, nsfw=False), public))
+
+    async def test_meme_tool_uses_archive_and_sends_file(self) -> None:
+        await self._open_gallery()
+        channel = FakeChannel(5)
+        await self.bot._archive_images(self._picture_message(1, KLAKSON, "moj rower", channel))
+        [picture] = await self.bot.gallery.find(GUILD)
+        self.answers = [("make_meme", f'{{"image_id":{picture.id},"text":"kiedy rower","font":"lobster","animation":"zoom"}}'), "prosze"]
+        await self.bot.on_message(make_message(2, ZENOBI, "zrób mema z klaksona", channel, mentions=[BOT]))
+        self.assertIn(f"- {picture.id}: bez opisu, wysłał(a): Klakson", self.requests[0]["messages"][0]["content"])
+        names = {schema["function"]["name"] for schema in self.requests[0]["tools"]}
+        self.assertIn("make_meme", names)
+        self.assertNotIn("send_image", names)
+        self.assertEqual((channel.sent, channel.files[0].filename), (["prosze"], "mem.gif"))
+        self.assertEqual(await self.bot.gallery.find(GUILD, rested=True), [])
+
+    async def test_meme_is_made_even_when_model_ignores_the_tool(self) -> None:
+        await self._open_gallery()
+        channel = FakeChannel(5)
+        message = self._picture_message(1, ZENOBI, "przerób to na mema", channel, mentions=[BOT])
+        self.answers = ["poniedziałek rano"]
+        await self.bot.on_message(message)
+        await asyncio.gather(*self.bot._archive_tasks)
+        self.assertEqual((channel.sent, channel.files[0].filename), ([""], "mem.jpg"))
+
+        self.answers = ["no śmieszny"]
+        await self.bot.on_message(make_message(2, ZENOBI, "fajny ten mem", channel, mentions=[BOT]))
+        self.assertEqual((channel.sent[-1], len(channel.files)), ("no śmieszny", 1))
+        self.assertNotIn("make_meme", str(self.requests[-1].get("tools")))
+
+    async def test_random_ping_can_be_a_meme(self) -> None:
+        await self._open_gallery()
+        self.bot.config.meme_random_chance = 1
+        self.bot.config.random_image_chance = 0
+        channel = FakeChannel(5)
+        await self.bot.on_message(self._picture_message(1, ZENOBI, "ja na rybach", channel))
+        await asyncio.gather(*self.bot._archive_tasks)
+        self.answers = ["bangers | trzesienie | ryba tez cie nie chce", "drugi raz bez mema"]
+        with mock.patch.object(self.bot, "get_channel", return_value=channel):
+            await self.bot._run_random_ping(channel.guild, channel)
+            await self.bot._run_random_ping(channel.guild, channel)
+        self.assertEqual(channel.sent, ["<@10>", "<@10> drugi raz bez mema"])
+        self.assertEqual([file.filename for file in channel.files], ["mem.gif"])
+
+    async def test_pictures_are_described_through_openrouter_only(self) -> None:
+        await self._open_gallery()
+        sent = self._fake_openrouter("Czerwony prostokąt.")
+        self.bot.llm.openrouter_vision_model = "google/gemma-4-31b-it:free"
+        await self.bot._archive_images(self._picture_message(1, ZENOBI, "", FakeChannel(5)))
+        await self.bot.describe_images.coro(self.bot)
+        self.assertEqual((await self.bot.gallery.find(GUILD))[0].description, "Czerwony prostokąt.")
+        self.assertEqual((sent[0]["model"], self.requests), ("google/gemma-4-31b-it:free", []))
 
 if __name__ == "__main__":
     unittest.main()

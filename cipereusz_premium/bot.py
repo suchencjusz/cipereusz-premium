@@ -55,7 +55,8 @@ from .text import (
 )
 from .tools import create_default_tools
 from .stt import SpeechToText, addresses_bot
-from .voice import VOICE_STACK_AVAILABLE, VoiceSession
+from .tts import TextToSpeech
+from .voice import VoiceSession
 
 log = logging.getLogger(__name__)
 
@@ -217,6 +218,7 @@ class CipekBot(bridge.Bot):
             reply_wait=config.reply_wait,
         )
         self.stt = SpeechToText(config, self.llm)
+        self.tts = TextToSpeech(config)
         self.recent_messages: dict[int, deque[MessageRecord]] = defaultdict(
             lambda: deque(maxlen=self.config.memory_recent_messages)
         )
@@ -369,9 +371,6 @@ class CipekBot(bridge.Bot):
         async def dolacz(ctx: bridge.BridgeContext) -> None:
             if not self.config.voice_enabled:
                 await ctx.respond("funkcja glosu jest wylaczona")
-                return
-            if not VOICE_STACK_AVAILABLE:
-                await ctx.respond("brakuje na serwerze bibliotek do glosu (py-cord[voice] / edge-tts)")
                 return
             if self.config.voice_admin_only and ctx.author.id != self.config.admin_user_id:
                 await ctx.respond("nie dla ciebie")

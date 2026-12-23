@@ -3,18 +3,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import discord
-
-try:
-    import edge_tts
-except ImportError:  # pragma: no cover - biblioteka jest opcjonalna
-    edge_tts = None  # type: ignore[assignment]
 
 from .stt import SAMPLE_RATE, peak
 from .text import speech_text
@@ -23,8 +17,6 @@ if TYPE_CHECKING:
     from .bot import CipekBot
 
 log = logging.getLogger(__name__)
-
-VOICE_STACK_AVAILABLE = edge_tts is not None
 
 # Odbior glosu dziala z py-cord z PR #3159 (obsluga szyfrowania DAVE przy odbiorze).
 # Wydany py-cord 2.8.1 tego nie umie i zamiast mowy dostaje cisze, dlatego
@@ -146,13 +138,11 @@ class VoiceSession:
         return self._listen_task is not None and not self._listen_task.done()
 
     async def connect(self, channel: discord.VoiceChannel) -> None:
-        if edge_tts is None:
-            raise RuntimeError("brak biblioteki edge-tts na serwerze")
-
         self.voice_client = await channel.connect()
         self.channel = channel
         log.info("voice: dolaczono do kanalu '%s' (%s) na gildii %s", channel.name, channel.id, self.guild.id)
 
+        asyncio.create_task(self.bot.tts.warm_up())
         if self.config.voice_listen:
             try:
                 self.voice_client.start_recording(_ListenSink(self.collector))
@@ -248,8 +238,10 @@ class VoiceSession:
                 break
             await asyncio.sleep(0.1)
 
-        path = await self._synthesize(text)
+        self.bot.llm.stats.tts_requests += 1
+        path = await self.bot.tts.synthesize(text)
         if path is None:
+            self.bot.llm.stats.failures += 1
             return False
 
         loop = asyncio.get_running_loop()
@@ -277,33 +269,3 @@ class VoiceSession:
 
         await done.wait()
         return True
-
-    async def _synthesize(self, text: str) -> str | None:
-        assert edge_tts is not None
-
-        self.bot.llm.stats.tts_requests += 1
-        started = time.monotonic()
-        tmp_path = ""
-
-        try:
-            communicate = edge_tts.Communicate(
-                text,
-                voice=self.config.voice_tts_voice,
-                rate=self.config.voice_tts_rate,
-            )
-            fd, tmp_path = tempfile.mkstemp(suffix=".mp3")
-            os.close(fd)
-            await communicate.save(tmp_path)
-        except Exception:
-            self.bot.llm.stats.failures += 1
-            log.exception("voice: blad syntezy mowy (edge-tts, glos=%s)", self.config.voice_tts_voice)
-            if tmp_path:
-                try:
-                    os.remove(tmp_path)
-                except OSError:
-                    pass
-            return None
-
-        elapsed = time.monotonic() - started
-        log.info("voice: tts done czas=%.3fs znaki=%d glos=%s", elapsed, len(text), self.config.voice_tts_voice)
-        return tmp_path

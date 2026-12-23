@@ -16,11 +16,12 @@ try:
     from groq import RateLimitError
     from PIL import Image
 
-    from cipereusz_premium.bot import CipekBot
+    from cipereusz_premium.bot import _MEME_REQUEST_RE, _NO_MEME_RE, CipekBot
     from cipereusz_premium.config import load_config
     from cipereusz_premium.llm import _must_reason
     from cipereusz_premium.memory import MessageRecord
     from cipereusz_premium.persona import REPLY_REMINDER
+    from cipereusz_premium.text import fold
 except ImportError as exc:
     raise unittest.SkipTest(f"brak zaleznosci: {exc}")
 
@@ -84,7 +85,7 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         env = {
             "TOKEN_DISCORD": "x", "GROQ_API_KEY": "x", "DATABASE_PATH": f"{directory.name}/db.sqlite3",
             "RANDOM_REPLY_CHANCE": "0", "IMAGE_REPLY_CHANCE": "0", "MEMORY_BATCH_SIZE": "4",
-            "RANDOM_CHANNEL_ID": "0",
+            "RANDOM_CHANNEL_ID": "0", "OPENROUTER_PAID_MODEL": "",
         }
         with mock.patch.dict(os.environ, env):
             self.bot = CipekBot(load_config())
@@ -281,24 +282,61 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
             return SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=None)
 
         llm.openrouter = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        llm.openrouter.with_options = lambda **_kwargs: llm.openrouter
         return calls
 
     async def _ask(self) -> str:
         return await self.bot.llm.generate_reply(model="qwen", system_prompt="s", user_prompt="u")
 
-    async def test_crowded_model_is_retried_once_then_backups_then_groq(self) -> None:
+    async def test_crowded_model_gets_second_chance_only_in_background(self) -> None:
+        async def background() -> str:
+            response, _model = await self.bot.llm._create("qwen", 100, patient=True, messages=[])
+            return response.choices[0].message.content
+
         with mock.patch("cipereusz_premium.llm.asyncio.sleep", mock.AsyncMock()) as sleep, \
                 mock.patch("cipereusz_premium.llm._pause_after", return_value=0.0):
             calls = self._crowded_openrouter({}, "za drugim razem")
-            self.assertEqual((await self._ask(), calls), ("za drugim razem", ["glm:free"] * 2))
+            self.assertEqual((await background(), calls), ("za drugim razem", ["glm:free"] * 2))
             self.assertEqual(sleep.await_count, 1)
 
             calls = self._crowded_openrouter({}, {}, {}, "z flinta")
-            self.assertEqual((await self._ask(), calls), ("z flinta", ["glm:free"] * 2 + ["nemotron:free", "flint:free"]))
+            self.assertEqual((await background(), calls), ("z flinta", ["glm:free"] * 2 + ["nemotron:free", "flint:free"]))
 
-            calls = self._crowded_openrouter({}, {}, {}, {})
+            # w rozmowie ktos czeka: bez drugiej proby i bez spania
+            sleep.reset_mock()
+            calls = self._crowded_openrouter({}, {}, {})
             self.answers = ["z groqa"]
-            self.assertEqual((await self._ask(), len(calls)), ("z groqa", 4))
+            self.assertEqual((await self._ask(), calls), ("z groqa", ["glm:free", "nemotron:free", "flint:free"]))
+            self.assertEqual(sleep.await_count, 0)
+
+    async def test_hanging_models_do_not_keep_people_waiting(self) -> None:
+        llm = self.bot.llm
+        calls = self._crowded_openrouter("z platnego", "z platnego")
+        llm.openrouter_backup_models = ()
+        answer, llm.reply_wait, llm.openrouter_paid_model = llm.openrouter.chat.completions.create, 0.1, "qwen4:floor"
+
+        async def create(**kwargs):
+            if kwargs["model"] != "qwen4:floor":
+                calls.append(kwargs["model"])
+                await asyncio.sleep(30)
+            return await answer(**kwargs)
+
+        llm.openrouter.chat.completions.create = create
+        groq = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **_kwargs: asyncio.sleep(30))))
+        with mock.patch.object(llm.client, "with_options", return_value=groq), \
+                mock.patch("cipereusz_premium.llm._GROQ_WAIT", 0.1):
+            started = time.monotonic()
+            self.assertEqual(await self._ask(), "z platnego")
+            self.assertLess(time.monotonic() - started, 1)
+            # zawieszony model odpoczywa, nastepna wiadomosc juz na nim nie traci czasu
+            await self._ask()
+        self.assertEqual(calls, ["glm:free", "qwen4:floor", "qwen4:floor"])
+
+    async def test_second_round_skips_slow_free_model(self) -> None:
+        calls = self._crowded_openrouter()
+        self.answers = ["z groqa"]
+        _response, used = await self.bot.llm._create("qwen", 100, waited=7.0, messages=[])
+        self.assertEqual((used, calls), ("qwen", []))
 
     async def test_long_pause_goes_straight_to_backup(self) -> None:
         calls = self._crowded_openrouter({"retry-after": "40"}, "z nemotrona", "z nemotrona")
@@ -312,6 +350,41 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([await self._ask(), await self._ask()], ["z groqa"] * 2)
         self.assertEqual(calls, ["glm:free"])
         self.assertTrue(self.bot.llm._available("z-ai/glm-5.3"))
+
+    async def test_paid_model_is_asked_only_after_groq_refuses(self) -> None:
+        llm = self.bot.llm
+        llm.openrouter_paid_model = "qwen4:floor"
+        limit = httpx.Response(429, headers={"retry-after": "40"}, request=httpx.Request("POST", "http://x"))
+        refuse = mock.AsyncMock(side_effect=RateLimitError("limit", response=limit, body=None))
+        groq = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=refuse)))
+        long = {"retry-after": "40"}
+
+        calls = self._crowded_openrouter(long, long, long)
+        self.answers = ["z groqa"]
+        with mock.patch.object(llm.client, "with_options", return_value=llm.client):
+            self.assertEqual((await self._ask(), llm.stats.paid_requests), ("z groqa", 0))
+        self.assertNotIn("qwen4:floor", calls)
+
+        calls = self._crowded_openrouter("z platnego", "z platnego")
+        with mock.patch.object(llm.client, "with_options", return_value=groq):
+            self.assertEqual([await self._ask(), await self._ask()], ["z platnego"] * 2)
+        # darmowe odpoczywaja, a groq po pierwszej odmowie tez nie jest juz pytany
+        self.assertEqual((calls, refuse.await_count, llm.stats.paid_requests), (["qwen4:floor"] * 2, 1, 2))
+
+        with mock.patch.object(llm, "_groq_memory", side_effect=RuntimeError("limit")):
+            self._crowded_openrouter('{"people":[],"lore":[]}')
+            llm.openrouter_memory_model = "glm:free"
+            self.assertEqual(await llm.extract_memory("log"), {"people": [], "lore": []})
+
+    async def test_description_falls_back_to_paid_model(self) -> None:
+        llm = self.bot.llm
+        long = {"retry-after": "40"}
+        calls = self._crowded_openrouter(long, long, "Kot.")
+        llm.openrouter_vision_model, llm.openrouter_vision_backup_models = "g31:free", ("g26:free",)
+        llm.openrouter_paid_model = "qwen4:floor"
+        self.assertEqual(await llm.describe_image(b"jpeg"), "Kot.")
+        self.assertEqual(calls, ["g31:free", "g26:free", "qwen4:floor"])
+        self.assertTrue(llm.can_describe)
 
     async def test_says_so_when_every_model_is_limited(self) -> None:
         response = httpx.Response(429, request=httpx.Request("POST", "http://x"))
@@ -652,8 +725,9 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
 
         self.answers = ["no śmieszny"]
         await self.bot.on_message(make_message(2, ZENOBI, "fajny ten mem", channel, mentions=[BOT]))
+        # sama wzmianka: narzedzie jest, ale mema na sile nie ma
         self.assertEqual((channel.sent[-1], len(channel.files)), ("no śmieszny", 1))
-        self.assertNotIn("make_meme", str(self.requests[-1].get("tools")))
+        self.assertIn("make_meme", str(self.requests[-1].get("tools")))
 
     async def test_meme_request_with_empty_archive_uses_kranus(self) -> None:
         await self._open_gallery()
@@ -667,6 +741,33 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
             await self.bot.on_message(make_message(1, ZENOBI, "dawaj kurwa mema", channel, mentions=[BOT]))
         self.assertEqual((channel.sent, channel.files[0].filename), (["masz"], "mem.gif"))
         self.assertEqual(self.requests[0]["messages"][-1]["content"][1]["type"], "image_url")
+
+    def test_meme_requests_are_recognized(self) -> None:
+        cases = {
+            True: ("zrób meme", "zrob nowy obrazek", "zrób memka", "jeszcze jednego mema", "chce mema", "przerób to zdjęcie",
+                   "nowego mema", "wygeneruj obrazek", "mema poproszę", "animuj to", "dawaj kurwa mema", "zrob z tego gifa"),
+            False: ("fajny ten mem", "kto zrobił tego mema", "co robisz", "nie chce mema", "nie rób mema", "wrzuć gifa",
+                    "wyślij obrazek", "jeszcze nie widziałem w życiu tego mema", "zrób raport", "memory leak"),
+        }
+        for expected, texts in cases.items():
+            for text in texts:
+                with self.subTest(text=text):
+                    asked = bool(_MEME_REQUEST_RE.search(fold(text))) and not _NO_MEME_RE.search(fold(text))
+                    self.assertEqual(asked, expected)
+
+    async def test_describing_takes_a_break_after_failure(self) -> None:
+        await self._open_gallery()
+        channel = FakeChannel(5)
+        for index, color in enumerate(("red", "blue", "green")):
+            await self.bot._archive_images(self._picture_message(index, ZENOBI, "", channel, color))
+        with mock.patch.object(self.bot.llm, "describe_image", mock.AsyncMock(return_value="")) as describe:
+            await self.bot.describe_images.coro(self.bot)
+            await self.bot.describe_images.coro(self.bot)
+            self.assertEqual(describe.await_count, 1)
+            self.bot._describe_after = 0
+            describe.return_value = "opis"
+            await self.bot.describe_images.coro(self.bot)
+        self.assertEqual(await self.bot.gallery.count(), (3, 2))
 
     async def test_meme_request_says_why_it_is_impossible(self) -> None:
         channel = FakeChannel(5)
@@ -694,8 +795,8 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
 
         self.bot.llm.openrouter.chat.completions.create = create
         self.answers = ["z groqa"]
-        with mock.patch("cipereusz_premium.llm._OPENROUTER_TIMEOUT", 0.05):
-            self.assertEqual(await asyncio.wait_for(self._ask(), 5), "z groqa")
+        self.bot.llm.reply_wait = 0.05
+        self.assertEqual(await asyncio.wait_for(self._ask(), 5), "z groqa")
 
     async def test_random_ping_can_be_a_meme(self) -> None:
         await self._open_gallery()

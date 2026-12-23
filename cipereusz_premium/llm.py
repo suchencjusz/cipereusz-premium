@@ -41,8 +41,12 @@ OPENROUTER_URL = "https://openrouter.ai/api/v1"
 _OPENROUTER_TIMEOUT = 25.0
 # raport i nauka pamieci pisza dlugie odpowiedzi, a na rozmowe nikt tu nie czeka
 _SLOW_TIMEOUT = 90.0
-# tyle najwyzej czeka na zapchany glowny model, zanim zapyta zapasowy
+# raport, pamiec i opisy moga tyle odczekac na zapchany model; w rozmowie od razu wchodzi nastepny
 _RETRY_MAX_WAIT = 6.0
+# w rozmowie: ile najwyzej dostaje groq i platny model oraz ponizej ilu sekund nie warto juz zaczynac darmowego
+_GROQ_WAIT = 8.0
+_PAID_WAIT = 15.0
+_MIN_FREE_WAIT = 4.0
 # wspolna pauza wszystkich darmowych modeli, gdy skonczyl sie limit konta (20 na minute albo dzienny)
 _ALL_FREE = ":free"
 
@@ -134,6 +138,9 @@ def _pause_after(exc: Exception) -> float:
             return max(1.0, float(exc.response.headers.get("retry-after", "")))  # type: ignore[attr-defined]
         except ValueError:
             return 30.0
+    if isinstance(exc, (TimeoutError, openai.APITimeoutError)):
+        # kazda taka proba kosztuje rozmowce kilka sekund, wiec model odpoczywa dluzej
+        return 120.0
     # zly klucz, brak srodkow, model zniknal albo blokuja go ustawienia prywatnosci
     if status in (400, 401, 402, 403, 404):
         return 600.0
@@ -160,6 +167,7 @@ class ApiStats:
     tts_requests: int = 0
     tool_calls: int = 0
     failures: int = 0
+    paid_requests: int = 0
     prompt_tokens: int = 0
     completion_tokens: int = 0
     total_tokens: int = 0
@@ -185,6 +193,8 @@ class GroqService:
         openrouter_memory_model: str = "",
         openrouter_backup_models: tuple[str, ...] = (),
         openrouter_vision_backup_models: tuple[str, ...] = (),
+        openrouter_paid_model: str = "",
+        reply_wait: float = 8.0,
     ) -> None:
         self.client = AsyncGroq(api_key=api_key, timeout=None)
         self.chat_model = chat_model
@@ -198,6 +208,8 @@ class GroqService:
         self.openrouter_memory_model = openrouter_memory_model or openrouter_model
         self.openrouter_backup_models = openrouter_backup_models
         self.openrouter_vision_backup_models = openrouter_vision_backup_models
+        self.openrouter_paid_model = openrouter_paid_model
+        self.reply_wait = reply_wait
         self._paused_until: dict[str, float] = {}
         self.tools = tools
         self.stats = ApiStats()
@@ -225,31 +237,49 @@ class GroqService:
         return seconds
 
     def _free_models(self, model: str, *, vision: bool = False) -> list[str]:
-        """Model openroutera i jego zapasowe, bez powtorek; pusta lista, gdy openrouter jest wylaczony."""
+        """Darmowy model openroutera i jego zapasowe, bez powtorek; pusta lista, gdy openrouter jest wylaczony."""
         if self.openrouter is None or not model:
             return []
         backups = self.openrouter_vision_backup_models if vision else self.openrouter_backup_models
         return list(dict.fromkeys((model, *backups)))
 
+    def _paid_models(self) -> list[str]:
+        return [self.openrouter_paid_model] if self.openrouter is not None and self.openrouter_paid_model else []
+
     async def _ask_free(
-        self, free_model: str, max_tokens: int, timeout: float | None = None, *, vision: bool = False, **kwargs: Any
+        self, free_model: str, max_tokens: int, seconds: float, *, vision: bool = False, **kwargs: Any
     ) -> tuple[Any, str] | None:
-        """Pyta openroutera: glowny model (przy tloku dwa razy), potem zapasowe. None, gdy zaden nie odpowiedzial."""
-        models = self._free_models(free_model, vision=vision)
+        """Glowny model openroutera, potem jego zapasowe."""
+        return await self._ask_models(self._free_models(free_model, vision=vision), max_tokens, seconds, **kwargs)
+
+    async def _ask_paid(self, max_tokens: int, seconds: float, **kwargs: Any) -> tuple[Any, str] | None:
+        """Platny model na sam koniec, gdy darmowe i groq odmowily."""
+        answer = await self._ask_models(self._paid_models(), max_tokens, seconds, **kwargs)
+        if answer is not None:
+            self.stats.paid_requests += 1
+            log.info("odpowiedzial platny model %s (razem od startu: %d)", answer[1], self.stats.paid_requests)
+        return answer
+
+    async def _ask_models(
+        self, models: list[str], max_tokens: int, seconds: float, *, patient: bool = False, **kwargs: Any
+    ) -> tuple[Any, str] | None:
+        """Pyta modele openroutera po kolei, razem najwyzej tyle sekund. None, gdy zaden nie odpowiedzial.
+
+        patient: nikt nie czeka na odpowiedz, wiec zapchany pierwszy model dostaje druga szanse.
+        """
         if not models:
             return None
-        client = self.openrouter if timeout is None else self.openrouter.with_options(timeout=timeout)
-        # kilka wolnych modeli pod rzad nie moze trzymac rozmowcy bez konca
-        deadline = time.monotonic() + (timeout or _OPENROUTER_TIMEOUT)
+        client = self.openrouter.with_options(timeout=seconds) if patient else self.openrouter
+        deadline = time.monotonic() + seconds
 
         for model in models:
-            retry = model == free_model
+            retry = patient and model == models[0]
             while self._available(model) and time.monotonic() < deadline:
                 try:
                     # timeout klienta liczy tylko cisze na laczu, a zapchany model potrafi saczyc odpowiedz minutami
                     async with asyncio.timeout(deadline - time.monotonic()):
                         return await ask_openrouter(client, model, max_tokens, **kwargs), model
-                except Exception as exc:  # cokolwiek sie stanie, zostaje groq
+                except Exception as exc:  # cokolwiek sie stanie, kolej na nastepny
                     seconds = self._pause(model, exc)
                     account_seconds = _account_pause(exc)
                     if account_seconds is not None:
@@ -268,32 +298,55 @@ class GroqService:
         max_tokens: int,
         *,
         vision: bool = False,
-        openrouter_timeout: float | None = None,
+        patient: bool = False,
+        waited: float = 0.0,
         **kwargs: Any,
     ) -> tuple[Any, str]:
-        """Kolejno: modele openroutera, model groqa, zapasowy model groqa. Zwraca odpowiedz i nazwe modelu."""
+        """Kolejno: darmowe z openroutera, groq, zapasowy groqa, platny. Zwraca odpowiedz i nazwe modelu.
+
+        waited: ile sekund rozmowca juz czeka (poprzednie rundy z narzedziami).
+        """
         free_model = self.openrouter_vision_model if vision else self.openrouter_model
-        answer = await self._ask_free(free_model, max_tokens, openrouter_timeout, vision=vision, **kwargs)
-        if answer is not None:
-            return answer
+        free_wait = _SLOW_TIMEOUT if patient else self.reply_wait - waited
+        # po dlugiej pierwszej rundzie darmowy model i tak by nie zdazyl
+        if patient or not waited or free_wait >= _MIN_FREE_WAIT:
+            answer = await self._ask_free(free_model, max_tokens, free_wait, vision=vision, patient=patient, **kwargs)
+            if answer is not None:
+                return answer
 
         # zapasowy model nie widzi obrazkow; limity sa osobne dla kazdego modelu
         fallback = self.fallback_model if not vision and self.fallback_model != model else ""
-        if fallback and self._available(model):
+        has_paid = bool(self._paid_models())
+        # z platnym modelem w odwodzie nie ma po co czekac na limit zadnego modelu groqa
+        for impatient in filter(None, (model, fallback) if has_paid else (model,) if fallback else ()):
+            if not self._available(impatient):
+                continue
             try:
                 client = self.client.with_options(max_retries=0)
-                response = await client.chat.completions.create(
-                    model=model, **groq_options(model, max_tokens), **kwargs
-                )
-                return response, model
+                async with asyncio.timeout(_SLOW_TIMEOUT if patient or not has_paid else _GROQ_WAIT):
+                    response = await client.chat.completions.create(
+                        model=impatient, **groq_options(impatient, max_tokens), **kwargs
+                    )
+                return response, impatient
             except RateLimitError as exc:
-                self._pause(model, exc)
+                self._pause(impatient, exc)
+            except Exception as exc:
+                if not has_paid:
+                    raise
+                log.warning("groq %s nie odpowiedzial: %s", impatient, str(exc)[:300] or type(exc).__name__)
 
-        # ostatnia deska ratunku: tu biblioteka groq sama czeka na limit
+        if has_paid:
+            answer = await self._ask_paid(
+                max_tokens, _SLOW_TIMEOUT if patient else _PAID_WAIT, patient=patient, **kwargs
+            )
+            if answer is not None:
+                return answer
+
+        # ostatnia deska ratunku: biblioteka groq sama czeka na limit, chyba ze rozmowca juz sie naczekal
         model = fallback or model
-        response = await self.client.chat.completions.create(
-            model=model, **groq_options(model, max_tokens), **kwargs
-        )
+        client = self.client.with_options(max_retries=0) if has_paid and not patient else self.client
+        async with asyncio.timeout(_SLOW_TIMEOUT):
+            response = await client.chat.completions.create(model=model, **groq_options(model, max_tokens), **kwargs)
         return response, model
 
     async def generate_reply(
@@ -326,6 +379,7 @@ class GroqService:
                 }
             )
 
+        begun = time.monotonic()
         for attempt in range(tool_loop_limit + 1):
             self.stats.chat_requests += 1
             started = time.monotonic()
@@ -337,7 +391,8 @@ class GroqService:
                     kwargs["tool_choice"] = "auto"
 
                 response, used_model = await self._create(
-                    model, max_tokens, vision=image_data_url is not None, **kwargs
+                    model, max_tokens, vision=image_data_url is not None,
+                    waited=time.monotonic() - begun if attempt else 0.0, **kwargs
                 )
             except Exception as exc:
                 self.stats.failures += 1
@@ -451,7 +506,8 @@ class GroqService:
     @property
     def can_describe(self) -> bool:
         """Czy ktorys model od opisow nie odpoczywa akurat po bledzie albo limicie."""
-        models = self._free_models(self.openrouter_vision_model, vision=True) or [self.vision_model]
+        models = self._free_models(self.openrouter_vision_model, vision=True)
+        models = [*models, *self._paid_models()] if models else [self.vision_model]
         return any(map(self._available, models))
 
     async def describe_image(self, jpeg: bytes) -> str:
@@ -466,8 +522,8 @@ class GroqService:
         self.stats.vision_requests += 1
         if self.openrouter is not None and self.openrouter_vision_model:
             answer = await self._ask_free(
-                self.openrouter_vision_model, 150, _SLOW_TIMEOUT, vision=True, messages=messages, temperature=0.2
-            )
+                self.openrouter_vision_model, 150, _SLOW_TIMEOUT, vision=True, patient=True, messages=messages, temperature=0.2
+            ) or await self._ask_paid(150, _SLOW_TIMEOUT, patient=True, messages=messages, temperature=0.2)
             response = answer[0] if answer is not None else None
         else:
             try:
@@ -511,7 +567,7 @@ class GroqService:
                 response, used_model = await self._create(
                     self.chat_model,
                     _REPORT_MAX_TOKENS,
-                    openrouter_timeout=_SLOW_TIMEOUT,
+                    patient=True,
                     messages=messages,
                     temperature=0.3,
                 )
@@ -547,7 +603,8 @@ class GroqService:
 
         # bez response_format: nie kazdy darmowy model go zna, a blad 400 odstawilby model na 10 minut
         answer = await self._ask_free(
-            self.openrouter_memory_model, _MEMORY_MAX_TOKENS, _SLOW_TIMEOUT, messages=messages, temperature=0.2
+            self.openrouter_memory_model, _MEMORY_MAX_TOKENS, _SLOW_TIMEOUT, patient=True, messages=messages,
+            temperature=0.2,
         )
         if answer is not None:
             response, free_model = answer
@@ -559,10 +616,19 @@ class GroqService:
             else:
                 return payload
 
-        response = await self._groq_memory(messages, len(transcript))
+        used_model = self.memory_model
+        try:
+            response = await self._groq_memory(messages, len(transcript))
+        except Exception:
+            answer = await self._ask_paid(
+                _MEMORY_MAX_TOKENS, _SLOW_TIMEOUT, patient=True, messages=messages, temperature=0.2
+            )
+            if answer is None:
+                raise
+            response, used_model = answer
         self._accumulate_usage(getattr(response, "usage", None))
         try:
-            return self._memory_payload(response, self.memory_model, started)
+            return self._memory_payload(response, used_model, started)
         except ValueError:
             self.stats.failures += 1
             raise

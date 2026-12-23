@@ -9,6 +9,7 @@ from cipereusz_premium.persona import (
     TIMEZONE,
     build_persona,
     get_active_persona,
+    get_persona_status,
 )
 
 
@@ -76,6 +77,19 @@ class TestBuildPersona(unittest.TestCase):
     def test_night_always_has_limits_and_backs_off(self) -> None:
         self.assertIn("niepełnoletnich", build_persona("siema", now=self.night))
         self.assertIn("ktoś ma dość", build_persona("przestań już", now=self.night))
+
+    def test_drunk_santa_disappears_at_noon_on_christmas(self) -> None:
+        tz = ZoneInfo(TIMEZONE)
+        for moment in (datetime(2026, 12, 24, 23, 30, tzinfo=tz), datetime(2026, 12, 25, 11, 59, tzinfo=tz)):
+            prompt = build_persona("siema", hits=[("noc", "stary hit")], now=moment)
+            self.assertIn("ho ho ho", prompt)
+            self.assertNotIn("stary hit", prompt)
+            # mikolaj od dzieci i zboczona nocna persona nie moga sie spotkac
+            self.assertNotIn("napalon", prompt)
+            self.assertEqual(get_persona_status(moment)[0], "santa")
+        for moment, mode in ((datetime(2026, 12, 25, 12, 0, tzinfo=tz), "day"), (datetime(2026, 12, 25, 23, 0, tzinfo=tz), "night")):
+            self.assertNotIn("ho ho ho", build_persona("siema", now=moment))
+            self.assertEqual(get_persona_status(moment)[0], mode)
 
     def test_starred_replies_come_first(self) -> None:
         prompt = build_persona("siema", hits=[("pytanie", "hit z gwiazdką")], now=self.day)

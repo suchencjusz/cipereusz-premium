@@ -55,7 +55,8 @@ from .text import (
 )
 from .tools import create_default_tools
 from .stt import SpeechToText, addresses_bot
-from .voice import VOICE_STACK_AVAILABLE, VoiceSession
+from .tts import TextToSpeech
+from .voice import VoiceSession
 
 log = logging.getLogger(__name__)
 
@@ -188,7 +189,8 @@ class CipekBot(bridge.Bot):
             intents=intents,
             help_command=None,
             max_messages=128,
-            member_cache_flags=discord.MemberCacheFlags.none(),
+            # tylko osoby z kanalow glosowych: bez tego rozmowca na glosie jest samym id, bez nicku
+            member_cache_flags=discord.MemberCacheFlags(voice=True, joined=False),
             chunk_guilds_at_startup=False,
         )
         self.config = config
@@ -216,6 +218,7 @@ class CipekBot(bridge.Bot):
             reply_wait=config.reply_wait,
         )
         self.stt = SpeechToText(config, self.llm)
+        self.tts = TextToSpeech(config)
         self.recent_messages: dict[int, deque[MessageRecord]] = defaultdict(
             lambda: deque(maxlen=self.config.memory_recent_messages)
         )
@@ -368,9 +371,6 @@ class CipekBot(bridge.Bot):
         async def dolacz(ctx: bridge.BridgeContext) -> None:
             if not self.config.voice_enabled:
                 await ctx.respond("funkcja glosu jest wylaczona")
-                return
-            if not VOICE_STACK_AVAILABLE:
-                await ctx.respond("brakuje na serwerze bibliotek do glosu (py-cord[voice] / edge-tts)")
                 return
             if self.config.voice_admin_only and ctx.author.id != self.config.admin_user_id:
                 await ctx.respond("nie dla ciebie")
@@ -782,8 +782,9 @@ class CipekBot(bridge.Bot):
         if channel is None:
             return
 
-        humans = [m for m in channel.members if not m.bot]
-        if not humans:
+        # voice_states zna wszystkich na kanale, takze osoby, ktorych nicku bot jeszcze nie ma
+        present = set(channel.voice_states) - {self.user.id}
+        if all(getattr(member.guild.get_member(user_id), "bot", False) for user_id in present):
             log.info("voice: kanal opustoszal, opuszczam (gildia=%s)", member.guild.id)
             await session.disconnect()
             self.voice_sessions.pop(member.guild.id, None)
@@ -1226,7 +1227,7 @@ class CipekBot(bridge.Bot):
         channel = self.get_channel(session.text_channel_id)
         if channel is None:
             return
-        name = getattr(user, "display_name", None) or str(user)
+        name = getattr(user, "display_name", None) or "ktoś z głosowego"
         text = truncate_words(text, _TURN_MAX_CHARS)
         await self._load_history(channel)
         heard_at = discord.utils.time_snowflake(discord.utils.utcnow())

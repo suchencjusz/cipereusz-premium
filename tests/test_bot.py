@@ -633,6 +633,51 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent[0]["timeout"], 90.0)
         self.assertEqual(self.requests, [])
 
+    async def test_leaves_voice_only_when_no_people_are_left(self) -> None:
+        def person(user_id: int, bot: bool = False) -> dict:
+            return {
+                "user": {"id": str(user_id), "username": f"u{user_id}", "discriminator": "0", "avatar": None, "bot": bot},
+                "roles": [], "joined_at": "2026-01-01T00:00:00+00:00", "deaf": False, "mute": False, "flags": 0,
+            }
+
+        def state(user_id: int, channel_id: int | None, **extra) -> dict:
+            return {
+                "user_id": str(user_id), "channel_id": channel_id and str(channel_id), "guild_id": str(GUILD),
+                "session_id": "s", "deaf": False, "mute": False, "self_deaf": False, "self_mute": False,
+                "self_video": False, "suppress": False, "request_to_speak_timestamp": None, **extra,
+            }
+
+        # prawdziwe klasy py-corda, bo blad siedzial w jego pamieci podrecznej
+        connection = self.bot._connection
+        connection._users.clear()
+        guild = discord.Guild(state=connection, data={
+            "id": str(GUILD), "name": "g", "owner_id": "10", "roles": [], "emojis": [], "features": [], "member_count": 4,
+            "channels": [{"id": "7", "type": 2, "name": "m", "position": 0, "bitrate": 1, "user_limit": 0, "permission_overwrites": []}],
+            "members": [person(10), person(20), person(30, bot=True)],
+            "voice_states": [state(i, 7) for i in (10, 20, 30, BOT.id)],
+        })
+        session = SimpleNamespace(voice_client=SimpleNamespace(channel=guild.get_channel(7)), disconnect=mock.AsyncMock())
+        self.bot.voice_sessions[GUILD] = session
+        connection._add_guild(guild)
+        connection.user = BOT
+
+        async def change(user_id: int, channel_id: int | None, **extra) -> None:
+            events: list = []
+            with mock.patch.object(connection, "dispatch", lambda _name, *args: events.append(args)):
+                connection.parse_voice_state_update({
+                    **state(user_id, channel_id, **extra), "member": person(user_id, bot=user_id == 30),
+                })
+            await self.bot.on_voice_state_update(*events[0])
+
+        await change(30, 7, self_mute=True)
+        await change(10, 7, self_mute=True)
+        # kto da znak zycia na glosie, tego nick bot juz zna
+        self.assertEqual(guild.get_member(10).display_name, "u10")
+        await change(10, None)
+        session.disconnect.assert_not_awaited()
+        await change(20, None)
+        session.disconnect.assert_awaited_once()
+
     async def test_voice_reply_quotes_speech_and_speaks_the_same_text(self) -> None:
         channel = FakeChannel(5)
         session = SimpleNamespace(text_channel_id=5, guild=SimpleNamespace(id=GUILD), speak=mock.AsyncMock())

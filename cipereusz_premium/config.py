@@ -69,6 +69,9 @@ class BotConfig:
     voice_stt_model_dir: str
     voice_tts_voice: str
     voice_tts_rate: str
+    voice_tts: str
+    voice_tts_local_voice: str
+    voice_tts_model_dir: str
     memory_pending_cap: int
     log_level: str
     log_file: str
@@ -108,8 +111,6 @@ def load_config() -> BotConfig:
     voice_admin_only = _env_bool("VOICE_ADMIN_ONLY", False)
     groq_stt_model = os.getenv("GROQ_STT_MODEL", "whisper-large-v3-turbo")
     voice_stt_language = os.getenv("VOICE_STT_LANGUAGE", "pl")
-    # uwaga: Groq (playai-tts) obsluguje tylko angielski i arabski, wiec do polskiej
-    # mowy uzywamy edge-tts (bezplatny silnik Microsoftu, glosy pl-PL-*)
     voice_tts_voice = os.getenv("VOICE_TTS_VOICE", "pl-PL-MarekNeural")
     voice_tts_rate = os.getenv("VOICE_TTS_RATE", "+0%")
 
@@ -183,6 +184,9 @@ def load_config() -> BotConfig:
         voice_stt_model_dir=voice_stt_model_dir,
         voice_tts_voice=voice_tts_voice,
         voice_tts_rate=voice_tts_rate,
+        voice_tts=os.getenv("VOICE_TTS", "local").strip().lower(),
+        voice_tts_local_voice=os.getenv("VOICE_TTS_LOCAL_VOICE", "").strip() or "pl_PL-meski_wg_glos-medium",
+        voice_tts_model_dir=os.path.join(os.path.dirname(database_path) or ".", "piper"),
         memory_pending_cap=memory_pending_cap,
         log_level=log_level,
         log_file=log_file,

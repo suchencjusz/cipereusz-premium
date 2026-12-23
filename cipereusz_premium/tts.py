@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import edge_tts
+import requests
 
 if TYPE_CHECKING:
     from .config import BotConfig
@@ -22,6 +23,8 @@ log = logging.getLogger(__name__)
 # edge-tts potrafi zawisnac na minute, a przez ten czas bot nikogo nie slucha
 _EDGE_TIMEOUT = 8.0
 _LOCAL_TIMEOUT = 20.0
+# glosy *_wg_glos-medium sa poza oficjalna lista pipera
+_WG_VOICES_URL = "https://huggingface.co/WitoldG/polish_piper_models/resolve/main"
 
 
 def length_scale(rate: str) -> float:
@@ -48,16 +51,31 @@ class LocalVoice:
     def _load_sync(self) -> Any:
         if self._voice is None:
             from piper_tts import PiperVoice
-            from piper_tts.download_voices import download_voice
 
             started = time.monotonic()
             self.directory.mkdir(parents=True, exist_ok=True)
             name = self.name
             if not (self.directory / f"{name}.onnx.json").exists() or not (self.directory / f"{name}.onnx").exists():
-                name = download_voice(name, self.directory)
+                name = self._download(name)
             self._voice = PiperVoice.load(self.directory / f"{name}.onnx", download_dir=self.directory)
             log.info("tts: lokalny glos %s gotowy w %.1fs", name, time.monotonic() - started)
         return self._voice
+
+    def _download(self, name: str) -> str:
+        if "_wg_glos" not in name:
+            from piper_tts.download_voices import download_voice
+
+            return download_voice(name, self.directory)
+        for file_name in (f"{name}.onnx", f"{name}.onnx.json"):
+            partial = self.directory / f"{file_name}.part"
+            with requests.get(f"{_WG_VOICES_URL}/{file_name}", stream=True, timeout=30) as response:
+                response.raise_for_status()
+                with partial.open("wb") as file:
+                    for chunk in response.iter_content(1 << 20):
+                        file.write(chunk)
+            # przerwane pobieranie nie moze udawac gotowego glosu
+            partial.replace(self.directory / file_name)
+        return name
 
     async def load(self) -> None:
         async with self._lock:

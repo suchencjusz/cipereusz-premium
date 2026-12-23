@@ -25,7 +25,7 @@ import sys
 import discord
 from discord.ext import bridge, commands, tasks
 from dotenv import load_dotenv
-from groq import RateLimitError
+from groq import APIError
 
 from .config import BotConfig, load_config
 from .persona import (
@@ -212,6 +212,7 @@ class CipekBot(bridge.Bot):
             openrouter_backup_models=config.openrouter_backup_models,
             openrouter_vision_backup_models=config.openrouter_vision_backup_models,
             openrouter_paid_model=config.openrouter_paid_model,
+            reply_wait=config.reply_wait,
         )
         self.stt = SpeechToText(config, self.llm)
         self.recent_messages: dict[int, deque[MessageRecord]] = defaultdict(
@@ -1185,9 +1186,9 @@ class CipekBot(bridge.Bot):
                     before_id=message.id,
                     image_bytes=image_bytes,
                 )
-            except RateLimitError:
-                # wszystkie modele maja limit; lepiej to powiedziec niz milczec
-                log.warning("brak wolnego modelu, odpowiadam zastepczo")
+            except (APIError, TimeoutError):
+                # zaden model nie odpowiedzial; lepiej to powiedziec niz milczec
+                log.warning("brak wolnego modelu, odpowiadam zastepczo", exc_info=True)
                 await message.reply(_BUSY_REPLY, mention_author=False)
                 return
 

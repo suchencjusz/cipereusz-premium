@@ -18,7 +18,7 @@ try:
 
     from cipereusz_premium.bot import _MEME_REQUEST_RE, _NO_MEME_RE, CipekBot
     from cipereusz_premium.config import load_config
-    from cipereusz_premium.llm import _must_reason
+    from cipereusz_premium.llm import OPENROUTER_URL, _must_reason
     from cipereusz_premium.memory import MessageRecord
     from cipereusz_premium.persona import REPLY_REMINDER
     from cipereusz_premium.text import fold
@@ -88,7 +88,7 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         env = {
             "TOKEN_DISCORD": "x", "GROQ_API_KEY": "x", "DATABASE_PATH": f"{directory.name}/db.sqlite3",
             "RANDOM_REPLY_CHANCE": "0", "IMAGE_REPLY_CHANCE": "0", "MEMORY_BATCH_SIZE": "4",
-            "RANDOM_CHANNEL_ID": "0", "OPENROUTER_PAID_MODEL": "",
+            "RANDOM_CHANNEL_ID": "0", "OPENROUTER_PAID_MODEL": "", "GROQ_FALLBACK_MODEL": "none",
         }
         with mock.patch.dict(os.environ, env):
             self.bot = CipekBot(load_config())
@@ -316,7 +316,7 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         llm = self.bot.llm
         calls = self._crowded_openrouter("z platnego", "z platnego")
         llm.openrouter_backup_models = ()
-        answer, llm.reply_wait, llm.openrouter_paid_model = llm.openrouter.chat.completions.create, 0.1, "qwen4:floor"
+        answer, llm.reply_wait, llm.openrouter_paid_models = llm.openrouter.chat.completions.create, 0.1, ("qwen4:floor",)
 
         async def create(**kwargs):
             if kwargs["model"] != "qwen4:floor":
@@ -356,7 +356,7 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
 
     async def test_paid_model_is_asked_only_after_groq_refuses(self) -> None:
         llm = self.bot.llm
-        llm.openrouter_paid_model = "qwen4:floor"
+        llm.openrouter_paid_models = ("qwen4:floor",)
         limit = httpx.Response(429, headers={"retry-after": "40"}, request=httpx.Request("POST", "http://x"))
         refuse = mock.AsyncMock(side_effect=RateLimitError("limit", response=limit, body=None))
         groq = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=refuse)))
@@ -379,12 +379,77 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
             llm.openrouter_memory_model = "glm:free"
             self.assertEqual(await llm.extract_memory("log"), {"people": [], "lore": []})
 
+    async def test_every_limited_model_is_shown_in_api(self) -> None:
+        llm = self.bot.llm
+        llm.fallback_model = "openai/gpt-oss-120b"
+        llm.openrouter_paid_models = ("qwen4:floor", "gemma:floor")
+        day = httpx.Response(429, headers={"retry-after": "1040"}, request=httpx.Request("POST", "http://x"))
+        text = "Rate limit reached on tokens per day (TPD): Limit 200000"
+
+        async def groq_create(**kwargs):
+            if kwargs["model"] == "qwen":
+                raise RateLimitError(text, response=day, body=None)
+            message = SimpleNamespace(content="I’m sorry, but I can’t help with that.", tool_calls=None)
+            return SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=None)
+
+        groq = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=groq_create)))
+        llm.chat_model = "qwen"
+        long = {"retry-after": "40"}
+        # dokladnie to, co w logach: glm zapchany, groq bez dziennego limitu, a pierwszy platny tez odmawia
+        calls = self._crowded_openrouter(long, long, long, {"retry-after": "600"}, "z gemmy")
+        with mock.patch.object(llm.client, "with_options", return_value=groq):
+            self.assertEqual(await self._ask(), "z gemmy")
+        self.assertEqual(calls[-2:], ["qwen4:floor", "gemma:floor"])
+
+        status = llm.model_status()
+        self.assertEqual(len(status), 7)
+        self.assertRegex(status[0], r"🔴 `glm:free` wraca za \d+ s, zapchany")
+        self.assertRegex(status[3], r"🔴 `qwen` wraca za 17 min, dzienny limit")
+        # platny wraca szybko, nawet gdy dostawca kaze czekac 10 minut
+        self.assertRegex(status[5], r"🔴 `qwen4:floor` płatny, wraca za (?:1\d|20) s")
+        self.assertIn("🟢 `gemma:floor` płatny, gotowy, odpowiedzi od startu: 1", status[6])
+
+    async def test_says_so_at_once_when_even_paid_models_fail(self) -> None:
+        llm = self.bot.llm
+        llm.openrouter_paid_models = ("qwen4:floor",)
+        limit = httpx.Response(429, headers={"retry-after": "900"}, request=httpx.Request("POST", "http://x"))
+        refuse = mock.AsyncMock(side_effect=RateLimitError("limit", response=limit, body=None))
+        groq = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=refuse)))
+        self._crowded_openrouter(*[{"retry-after": "40"}] * 4)
+        channel = FakeChannel(5)
+        with mock.patch.object(llm.client, "with_options", return_value=groq):
+            await self.bot.on_message(make_message(1, ZENOBI, "co tam", channel, mentions=[BOT]))
+            self.assertIn("za minutę", channel.sent[0])
+            session = SimpleNamespace(guild=channel.guild, text_channel_id=5, speak=mock.AsyncMock(), stop_broadcast=lambda: False)
+            with mock.patch.object(self.bot, "get_channel", return_value=channel):
+                await self.bot.reply_to_voice(session, ZENOBI, "cipek co tam")
+        self.assertIn("za minutę", session.speak.await_args.args[0])
+        self.assertEqual(refuse.await_count, 1)
+
+    async def test_spending_comes_from_openrouter_key(self) -> None:
+        def handle(request: httpx.Request) -> httpx.Response:
+            self.assertEqual(request.url.path, "/api/v1/key")
+            return httpx.Response(200, json={"data": {"usage": 0.0421, "limit_remaining": 4.5, "is_free_tier": False}})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as http:
+            self.bot.llm.openrouter = openai.AsyncOpenAI(api_key="x", base_url=OPENROUTER_URL, http_client=http)
+            self.assertEqual(await self.bot.llm.openrouter_spending(), "wydane 0.042 $, do limitu klucza zostało 4.50 $")
+
+    def test_empty_env_uses_default_models_and_none_disables(self) -> None:
+        env = {"TOKEN_DISCORD": "x", "GROQ_API_KEY": "x", "GROQ_FALLBACK_MODEL": "", "OPENROUTER_BACKUP_MODELS": ""}
+        with mock.patch.dict(os.environ, env):
+            config = load_config()
+            self.assertEqual((config.groq_fallback_model, len(config.openrouter_backup_models)), ("openai/gpt-oss-120b", 2))
+            os.environ.update(GROQ_FALLBACK_MODEL="none", OPENROUTER_BACKUP_MODELS="none")
+            config = load_config()
+            self.assertEqual((config.groq_fallback_model, config.openrouter_backup_models), ("", ()))
+
     async def test_description_falls_back_to_paid_model(self) -> None:
         llm = self.bot.llm
         long = {"retry-after": "40"}
         calls = self._crowded_openrouter(long, long, "Kot.")
         llm.openrouter_vision_model, llm.openrouter_vision_backup_models = "g31:free", ("g26:free",)
-        llm.openrouter_paid_model = "qwen4:floor"
+        llm.openrouter_paid_models = ("qwen4:floor",)
         self.assertEqual(await llm.describe_image(b"jpeg"), "Kot.")
         self.assertEqual(calls, ["g31:free", "g26:free", "qwen4:floor"])
         self.assertTrue(llm.can_describe)

@@ -38,7 +38,7 @@ from .persona import (
     is_xmas,
 )
 from .gallery import Gallery, Picture
-from .llm import GroqService
+from .llm import GroqService, NoModelError
 from .logging_setup import setup_logging
 from .memes import ANIMATIONS, DEFAULT_FONT, FONTS, parse_meme_line, render_meme, thumbnail
 from .memory import LoreEntry, MemoryStore, MessageRecord
@@ -127,6 +127,7 @@ _STAR_EMOJI = "⭐"
 _STAR_THRESHOLD = 2
 _HIT_MAX_CHARS = 250
 _EMPTY_REPLY = "no i sie zesralo"
+_NO_MODEL = (APIError, NoModelError, TimeoutError)
 _BUSY_REPLY = "za dużo was naraz i zabrakło mi tchu, zapytaj jeszcze raz za minutę"
 # tyle odpoczywa radio miedzy audycjami
 _RADIO_COOLDOWN = 120
@@ -242,7 +243,7 @@ class CipekBot(bridge.Bot):
             openrouter_memory_model=config.openrouter_memory_model,
             openrouter_backup_models=config.openrouter_backup_models,
             openrouter_vision_backup_models=config.openrouter_vision_backup_models,
-            openrouter_paid_model=config.openrouter_paid_model,
+            openrouter_paid_models=config.openrouter_paid_models,
             reply_wait=config.reply_wait,
         )
         self.stt = SpeechToText(config, self.llm)
@@ -481,7 +482,12 @@ class CipekBot(bridge.Bot):
         @self.bridge_command(name="api", aliases=["apiinfo", "requests"])
         async def api(ctx: bridge.BridgeContext) -> None:
             stats = self.llm.stats
-            embed = discord.Embed(title="api", color=discord.Color.dark_teal())
+            await ctx.defer()
+            spending = await self.llm.openrouter_spending()
+            status = "**modele, w kolejności pytania**\n" + "\n".join(self.llm.model_status())
+            if spending:
+                status += f"\n\n**openrouter:** {spending}"
+            embed = discord.Embed(title="api", description=status[:4000], color=discord.Color.dark_teal())
             embed.add_field(name="chat", value=str(stats.chat_requests), inline=True)
             embed.add_field(name="vision", value=str(stats.vision_requests), inline=True)
             embed.add_field(name="memory", value=str(stats.memory_requests), inline=True)
@@ -1266,9 +1272,9 @@ class CipekBot(bridge.Bot):
                     before_id=message.id,
                     image_bytes=image_bytes,
                 )
-            except (APIError, TimeoutError):
+            except _NO_MODEL as exc:
                 # zaden model nie odpowiedzial; lepiej to powiedziec niz milczec
-                log.warning("brak wolnego modelu, odpowiadam zastepczo", exc_info=True)
+                log.warning("brak wolnego modelu, odpowiadam zastepczo: %s", str(exc)[:300])
                 await message.reply(_BUSY_REPLY, mention_author=False)
                 return
 
@@ -1298,15 +1304,19 @@ class CipekBot(bridge.Bot):
         heard_at = discord.utils.time_snowflake(discord.utils.utcnow())
 
         async with channel.typing():
-            draft = await self._compose(
-                channel,
-                session.guild.id,
-                target_id=user.id,
-                target_name=name,
-                prompt=f"{name} (mówi do ciebie na kanale głosowym): {text}\n{REPLY_REMINDER}",
-                message_text=text,
-                topic=text,
-            )
+            try:
+                draft = await self._compose(
+                    channel,
+                    session.guild.id,
+                    target_id=user.id,
+                    target_name=name,
+                    prompt=f"{name} (mówi do ciebie na kanale głosowym): {text}\n{REPLY_REMINDER}",
+                    message_text=text,
+                    topic=text,
+                )
+            except _NO_MODEL as exc:
+                log.warning("voice: brak wolnego modelu, odpowiadam zastepczo: %s", str(exc)[:300])
+                draft = Draft(text=_BUSY_REPLY)
         if not draft.text and draft.meme is None:
             return
 
@@ -1420,7 +1430,7 @@ class CipekBot(bridge.Bot):
                 await asyncio.to_thread(write_jingle, jingle)
                 await session.broadcast(segments, jingle)
                 self._radio_next[guild.id] = time.monotonic() + _RADIO_COOLDOWN
-        except (APIError, TimeoutError):
+        except _NO_MODEL:
             log.warning("radio: zaden model nie odpowiedzial", exc_info=True)
             await say(_BUSY_REPLY)
         except Exception as exc:

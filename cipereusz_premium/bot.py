@@ -29,6 +29,7 @@ from groq import APIError
 
 from .config import BotConfig, load_config
 from .persona import (
+    ABILITIES,
     NIGHT_END_HOUR,
     NIGHT_START_HOUR,
     REPLY_REMINDER,
@@ -41,6 +42,7 @@ from .persona import (
     is_xmas,
 )
 from .gallery import Gallery, Picture
+from .ideas import IDEAS_PROMPT, MAX_TOKENS as _IDEAS_MAX_TOKENS, MAX_WAITING, MIN_LORE, build_request, parse_ideas
 from .llm import GroqService, NoModelError
 from .logging_setup import setup_logging
 from .memes import ANIMATIONS, DEFAULT_FONT, FONTS, parse_meme_line, render_meme, thumbnail
@@ -271,6 +273,7 @@ class CipekBot(bridge.Bot):
         self._kranus_cache: list[str] = []
         self._kranus_cache_time: datetime | None = None
         self.voice_sessions: dict[int, VoiceSession] = {}
+        self._ideas_lock = asyncio.Lock()
         self._radio_on: set[int] = set()
         self._radio_next: dict[int, float] = {}
         self._initialized = False
@@ -281,7 +284,7 @@ class CipekBot(bridge.Bot):
         @self.bridge_command(name="pomoc", aliases=["komendy", "help"])
         async def pomoc(ctx: bridge.BridgeContext) -> None:
             embed = discord.Embed(title="komendy", color=discord.Color.dark_teal())
-            embed.add_field(name="info", value="/pomoc /pamiec [@ktos] /zapomnij (admin) /teczka /api /tryb [nowy] (zmienia admin) /dbtest /uczsie /zbierzobrazki /dolacz /wyjdz /radio /sponsor /nawiedz (admin) /eksport /raport", inline=False)
+            embed.add_field(name="info", value="/pomoc /pamiec [@ktos] /zapomnij (admin) /teczka /api /tryb [nowy] (zmienia admin) /dbtest /uczsie /zbierzobrazki /dolacz /wyjdz /radio /sponsor /nawiedz (admin) /pomysly /wymysl (admin) /eksport /raport", inline=False)
             embed.set_footer(text="dziala tez z prefiksem !")
             await ctx.respond(embed=embed)
 
@@ -481,6 +484,41 @@ class CipekBot(bridge.Bot):
                 return
             await ctx.defer(ephemeral=True)
             await ctx.respond(await self._haunt(ctx.guild, min_people=1) or "zrobione, ja nic nie wiem", ephemeral=True)
+
+        @self.bridge_command(name="pomysly")
+        @bridge.bridge_option("odhacz", str, required=False, default="", description="numer pomyslu albo: wszystko")
+        async def pomysly(ctx: bridge.BridgeContext, odhacz: str = "") -> None:
+            """(admin) moduly, ktore bot chcialby miec"""
+            if ctx.author.id != self.config.admin_user_id or ctx.guild is None:
+                await ctx.respond("nie dla ciebie", ephemeral=True)
+                return
+            odhacz = odhacz.strip().lower()
+            if not odhacz:
+                await self._show_ideas(ctx, await self.memory.get_ideas(ctx.guild.id))
+            elif odhacz == "wszystko" or odhacz.isdecimal():
+                count = await self.memory.dismiss_ideas(ctx.guild.id, None if odhacz == "wszystko" else int(odhacz))
+                await ctx.respond(f"odhaczone: {count}" if count else "nie mam takiego pomysłu", ephemeral=True)
+            else:
+                await ctx.respond("podaj numer pomysłu albo: wszystko", ephemeral=True)
+
+        @self.bridge_command(name="wymysl")
+        async def wymysl(ctx: bridge.BridgeContext) -> None:
+            """(admin) od razu wymysla nowe moduly na podstawie pamieci"""
+            if ctx.author.id != self.config.admin_user_id or ctx.guild is None:
+                await ctx.respond("nie dla ciebie", ephemeral=True)
+                return
+            await ctx.defer(ephemeral=True)
+            try:
+                ids = await self._invent_modules(ctx.guild.id)
+            except _NO_MODEL:
+                log.warning("pomysly: zaden model nie odpowiedzial", exc_info=True)
+                await ctx.respond(_BUSY_REPLY, ephemeral=True)
+                return
+            if ids is None:
+                await ctx.respond("za mało jeszcze pamiętam, żeby coś z tego wymyślić", ephemeral=True)
+                return
+            ideas = [idea for idea in await self.memory.get_ideas(ctx.guild.id) if idea[0] in ids]
+            await self._show_ideas(ctx, ideas, empty="nic nowego nie wymyśliłem, spróbuj jeszcze raz")
 
         @self.bridge_command(name="api", aliases=["apiinfo", "requests"])
         async def api(ctx: bridge.BridgeContext) -> None:
@@ -824,6 +862,8 @@ class CipekBot(bridge.Bot):
         self.random_ping_watchdog.start()
         if self.config.voice_enabled and self.config.haunt_enabled:
             self.haunt_watchdog.start()
+        if self.config.ideas_enabled:
+            self.ideas_watchdog.start()
 
         await self.sync_commands()
 
@@ -831,6 +871,7 @@ class CipekBot(bridge.Bot):
         self.idle_watchdog.cancel()
         self.random_ping_watchdog.cancel()
         self.haunt_watchdog.cancel()
+        self.ideas_watchdog.cancel()
         self.describe_images.cancel()
         for task in self._archive_tasks:
             task.cancel()
@@ -1461,6 +1502,61 @@ class CipekBot(bridge.Bot):
             self._radio_on.discard(guild.id)
             if not self._radio_on:
                 self.tts.drop_extra()
+
+    # --- pomysly na moduly ---------------------------------------------------
+
+    @tasks.loop(hours=1)
+    async def ideas_watchdog(self) -> None:
+        """Raz dziennie po poludniu; gdy modele leza, probuje za godzine."""
+        today = f"{_now_local():%Y-%m-%d}"
+        if _now_local().hour < 12:
+            return
+        for guild in self.guilds:
+            try:
+                key = f"ideas:{guild.id}"
+                if await self.memory.get_setting(key) == today:
+                    continue
+                if len(await self.memory.get_ideas(guild.id)) < MAX_WAITING:
+                    ids = await self._invent_modules(guild.id)
+                    log.info("pomysly: gildia=%s nowych=%d", guild.id, len(ids or ()))
+                await self.memory.set_setting(key, today)
+            except Exception:
+                log.exception("pomysly nieudane (gildia=%s)", guild.id)
+
+    @ideas_watchdog.before_loop
+    async def _before_ideas_watchdog(self) -> None:
+        await self.wait_until_ready()
+
+    async def _invent_modules(self, guild_id: int) -> set[int] | None:
+        """Wymysla moduly na podstawie pamieci. Zwraca numery nowych; None, gdy pamiec jest za pusta."""
+        async with self._ideas_lock:
+            entries = await self.memory.sample_lore(guild_id)
+            if len(entries) < MIN_LORE:
+                return None
+            people = await self.memory.get_profiles(user_id for entry in entries for user_id in entry.user_ids)
+            names = {person.user_id: person.name for person in people}
+            memories = [f"{person.name}: {person.profile}" for person in people if person.profile]
+            for entry in entries:
+                who = ", ".join(names[user_id] for user_id in sorted(entry.user_ids) if user_id in names)
+                memories.append(f"[{entry.date}] {f'({who}) ' if who else ''}{entry.text}")
+            abilities = f"{ABILITIES}\n- komendy: {', '.join(sorted(command.name for command in self.commands))}"
+            request = build_request(memories, abilities, (await self.memory.idea_titles(guild_id))[-60:])
+            script = await self.llm.write_script(IDEAS_PROMPT, request, _IDEAS_MAX_TOKENS, patient=True)
+            return set(await self.memory.add_ideas(guild_id, parse_ideas(script)))
+
+    async def _show_ideas(
+        self, ctx: Any, ideas: list[tuple[int, str, str, str]], empty: str = "brak pomysłów, wymyśl nowe przez /wymysl"
+    ) -> None:
+        if not ideas:
+            await ctx.respond(empty, ephemeral=True)
+            return
+        # po 5, zeby zmiescic sie w limicie 6000 znakow na wiadomosc
+        for start in range(0, len(ideas), 5):
+            embed = discord.Embed(title="💡 moduły, które chcę mieć", color=discord.Color.gold())
+            for number, day, title, body in ideas[start:start + 5]:
+                embed.add_field(name=f"{number}. {title} ({day})", value=body, inline=False)
+            embed.set_footer(text="przejrzane odhaczasz przez /pomysly <numer> albo /pomysly wszystko")
+            await ctx.respond(embed=embed, ephemeral=True)
 
     # --- nawiedzenia ---------------------------------------------------------
 

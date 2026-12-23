@@ -767,6 +767,68 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         option = next(c for c in self.bot.pending_application_commands if c.name == "tryb").options[0]
         self.assertEqual([choice.value for choice in option.choices], ["auto", "santa", "day", "night"])
 
+    async def test_module_ideas_come_from_memory_and_only_admin_reads_them(self) -> None:
+        memory, admin = self.bot.memory, self.bot.config.admin_user_id
+        ctx = SimpleNamespace(
+            author=SimpleNamespace(id=1), guild=SimpleNamespace(id=GUILD), respond=mock.AsyncMock(), defer=mock.AsyncMock()
+        )
+        invent, review = self.bot.get_command("wymysl").callback, self.bot.get_command("pomysly").callback
+        await invent(ctx)
+        await review(ctx, "")
+        self.assertEqual([call.args for call in ctx.respond.await_args_list], [("nie dla ciebie",)] * 2)
+
+        ctx.author.id = admin
+        await invent(ctx)
+        self.assertIn("za mało", ctx.respond.await_args.args[0])
+        self.assertEqual(self.requests, [])
+
+        await memory.save_profile("20", "Klakson", "wiecznie trąbi")
+        for number, text in enumerate(("trąbił na policję", "zgubił szlifierkę", "wisi stówę za karpia", "przegrał w bilard", "uciekł z sauny")):
+            await memory.add_lore(GUILD, "przypal", text, ["20"])
+        await memory.add_lore(999, "przypal", "tajne z innego serwera", ["20"])
+        self.answers = [
+            "Oto pomysły:\n\n## 1. **Licznik długów**\n**Co robi:** pilnuje, kto komu wisi\n\n**Czemu chcę:** Klakson wisi stówę\n"
+            "## Trąbka\n**Co robi:** trąbi na głosowym\n## Pusty\n",
+            "## licznik długów\nznowu to samo\n## Bilardowy bukmacher\n**Co robi:** zakłady",
+        ]
+        await invent(ctx)
+        prompt = self.requests[0]["messages"][1]["content"]
+        for expected in ("Klakson: wiecznie trąbi", "(Klakson) wisi stówę za karpia", "JUŻ WYMYŚLONE: nic", "radio", "sponsor"):
+            self.assertIn(expected, prompt)
+        self.assertNotIn("tajne", prompt)
+        fields = ctx.respond.await_args.kwargs["embed"].fields
+        self.assertTrue(ctx.respond.await_args.kwargs["ephemeral"])
+        self.assertEqual([field.name.split(" (")[0] for field in fields], ["2. Trąbka", "1. Licznik długów"])
+        self.assertEqual(fields[1].value, "**Co robi:** pilnuje, kto komu wisi\n**Czemu chcę:** Klakson wisi stówę")
+
+        # odhaczony znika z listy, ale bot go pamieta i nie wymysla drugi raz
+        await review(ctx, "1")
+        await invent(ctx)
+        self.assertIn("JUŻ WYMYŚLONE: Licznik długów, Trąbka", self.requests[1]["messages"][1]["content"])
+        self.assertEqual([idea[2] for idea in await memory.get_ideas(GUILD)], ["Bilardowy bukmacher", "Trąbka"])
+        self.assertEqual(await memory.dismiss_ideas(999), 0)
+        await review(ctx, "wszystko")
+        self.assertEqual(ctx.respond.await_args.args, ("odhaczone: 2",))
+
+        await memory.add_ideas(GUILD, [("Klaksonomat", "wyśmiewa klaksona"), ("Ruletka", "losuje")])
+        await memory.forget_user("20")
+        self.assertEqual([idea[2] for idea in await memory.get_ideas(GUILD)], ["Ruletka"])
+
+    async def test_ideas_are_invented_once_a_day(self) -> None:
+        noon = datetime(2026, 12, 27, 12, 30, tzinfo=timezone.utc)
+        invent = mock.AsyncMock(side_effect=[RuntimeError("modele leza"), {1}, {2}])
+        run = self.bot.ideas_watchdog.coro
+        with mock.patch.object(CipekBot, "guilds", new=[SimpleNamespace(id=GUILD)]), \
+                mock.patch.object(self.bot, "_invent_modules", invent), \
+                mock.patch("cipereusz_premium.bot._now_local") as now:
+            for moment, expected in (
+                (noon.replace(hour=9), 0), (noon, 1), (noon.replace(hour=13), 2), (noon.replace(hour=14), 2),
+                (noon + timedelta(days=1), 3),
+            ):
+                now.return_value = moment
+                await run(self.bot)
+                self.assertEqual(invent.await_count, expected)
+
     async def test_radio_and_sponsor_on_request(self) -> None:
         channel = FakeChannel(5)
         channel.past = [make_message(1, ZENOBI, "zjadłem karpia", channel)]

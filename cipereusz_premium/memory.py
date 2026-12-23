@@ -124,6 +124,10 @@ class MemoryStore:
         await self._connection.execute("PRAGMA temp_store=MEMORY")
         await self._migrate()
         await self._connection.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        await self._connection.execute(
+            "CREATE TABLE IF NOT EXISTS ideas (id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id TEXT NOT NULL,"
+            " created_at TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL)"
+        )
         await self._connection.commit()
 
     async def close(self) -> None:
@@ -567,6 +571,55 @@ class MemoryStore:
             await self._db.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)", (key, value))
             await self._db.commit()
 
+    # --- pomysly na moduly ---------------------------------------------------
+
+    async def sample_lore(self, guild_id: int, newest: int = 30, older: int = 30) -> list[LoreEntry]:
+        """Najnowsze wspomnienia i losowe starsze, zeby kazda analiza widziala troche co innego."""
+        rows = await self._fetchall(
+            "SELECT * FROM lore WHERE guild_id IN (?, '') ORDER BY created_at DESC", (str(guild_id),)
+        )
+        rest = rows[newest:]
+        return await self._lore_from_rows([*rows[:newest], *random.sample(rest, min(older, len(rest)))])
+
+    async def add_ideas(self, guild_id: int, ideas: Iterable[tuple[str, str]]) -> list[int]:
+        """Zapisuje pomysly (nazwa, opis), ktorych jeszcze nie bylo. Zwraca ich numery."""
+        async with self._lock:
+            known = {fold(title) for title in await self.idea_titles(guild_id)}
+            ids = []
+            for title, body in ideas:
+                if fold(title) in known:
+                    continue
+                known.add(fold(title))
+                cursor = await self._db.execute(
+                    "INSERT INTO ideas (guild_id, created_at, title, body) VALUES (?, ?, ?, ?)",
+                    (str(guild_id), _utc_now().isoformat(), title, body),
+                )
+                ids.append(int(cursor.lastrowid))
+            await self._db.commit()
+        return ids
+
+    async def idea_titles(self, guild_id: int) -> list[str]:
+        """Nazwy wszystkich pomyslow, takze przejrzanych, zeby bot ich nie powtarzal."""
+        rows = await self._fetchall("SELECT title FROM ideas WHERE guild_id = ? ORDER BY id", (str(guild_id),))
+        return [str(row[0]) for row in rows]
+
+    async def get_ideas(self, guild_id: int) -> list[tuple[int, str, str, str]]:
+        """Nieprzejrzane pomysly od najnowszych: numer, dzien, nazwa, opis."""
+        rows = await self._fetchall(
+            "SELECT * FROM ideas WHERE guild_id = ? AND body != '' ORDER BY id DESC", (str(guild_id),)
+        )
+        return [(int(row["id"]), str(row["created_at"])[:10], str(row["title"]), str(row["body"])) for row in rows]
+
+    async def dismiss_ideas(self, guild_id: int, idea_id: int | None = None) -> int:
+        """Odhacza jeden pomysl albo wszystkie (None); zostaje sama nazwa."""
+        async with self._lock:
+            cursor = await self._db.execute(
+                "UPDATE ideas SET body = '' WHERE guild_id = ? AND body != '' AND (? IS NULL OR id = ?)",
+                (str(guild_id), idea_id, idea_id),
+            )
+            await self._db.commit()
+        return cursor.rowcount
+
     # --- teksty z gwiazdkami -------------------------------------------------
 
     async def save_hit(
@@ -615,6 +668,13 @@ class MemoryStore:
                 rows = await self._fetchall("SELECT lore_id FROM lore_users WHERE user_id = ?", (user_id,))
                 ids = [int(row[0]) for row in rows]
                 await self._delete_lore(ids)
+                # pomysly powstaja ze wspomnien i moga wymieniac te osobe
+                profile = await self.get_profile(user_id)
+                names = [profile.name, *profile.aliases] if profile is not None else []
+                for row in await self._fetchall("SELECT id, title, body FROM ideas"):
+                    text = fold(f"{row['title']} {row['body']}")
+                    if any(mentions_name(text, name) for name in names):
+                        await self._db.execute("DELETE FROM ideas WHERE id = ?", (row["id"],))
                 for table in ("user_profiles", "pending_messages", "hits"):
                     await self._db.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
                 await self._db.commit()

@@ -38,7 +38,7 @@ Przykład: "ile to 15 razy 8" -> "120, a kalkulator masz w telefonie zaraz obok 
 _ABILITIES_RE = re.compile(
     r"\b(?:tool|narzedzi|funkcj|komend)|\b(?:co|czego)\s+(?:\w+\s+){0,3}(?:umiesz|potrafisz)|\bdo czego (?:jestes|sluzysz)"
 )
-_ABILITIES = """
+ABILITIES = """
 KTOŚ PYTA, CO UMIESZ: wymień kilka konkretów z tej listy własnymi słowami, to nie jest oskarżenie o bycie botem:
 - memy z tekstem i animacją z obrazków wrzuconych na serwer albo podesłanych, gify
 - szukanie w internecie, wikipedia, pogoda, kursy krypto, filmweb, statystyki bilarda
@@ -377,7 +377,7 @@ def build_persona(
 
     folded = fold(message)
     if _ABILITIES_RE.search(folded):
-        parts.append(_ABILITIES)
+        parts.append(ABILITIES)
     topics = [note for pattern, note in (_NIGHT_TOPICS if night else _DAY_TOPICS) if re.search(pattern, folded)]
     if topics:
         parts.append("TWÓJ KONIK W TYM TEMACIE (jeden krótki szczegół, za każdym razem inny, nigdy cała historia):\n" + "\n".join(f"- {t}" for t in topics))

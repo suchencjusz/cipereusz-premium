@@ -539,6 +539,20 @@ class GroqService:
         self._accumulate_usage(getattr(response, "usage", None))
         return " ".join(strip_think(response.choices[0].message.content or "").split())[:400]
 
+    async def write_script(self, system_prompt: str, user_prompt: str, max_tokens: int) -> str:
+        """Dluzszy tekst z podzialem na linie (generate_reply skleja wszystko w jedna)."""
+        self.stats.chat_requests += 1
+        messages = [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}]
+        try:
+            response, used_model = await self._create(self.chat_model, max_tokens, messages=messages, temperature=0.9)
+        except Exception:
+            self.stats.failures += 1
+            raise
+        self._accumulate_usage(getattr(response, "usage", None))
+        content = strip_think(response.choices[0].message.content or "")
+        log.info("skrypt gotowy model=%s dlugosc=%d", used_model, len(content))
+        return content
+
     async def generate_report(self, transcript: str) -> str:
         """Raport z logu czatu: ta sama kolejnosc modeli co rozmowa (openrouter, groq, zapasowy).
 

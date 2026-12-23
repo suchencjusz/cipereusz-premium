@@ -1,5 +1,5 @@
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import cipereusz_premium.persona as persona_module
@@ -78,18 +78,25 @@ class TestBuildPersona(unittest.TestCase):
         self.assertIn("niepełnoletnich", build_persona("siema", now=self.night))
         self.assertIn("ktoś ma dość", build_persona("przestań już", now=self.night))
 
-    def test_drunk_santa_disappears_at_noon_on_christmas(self) -> None:
+    def test_moods_are_drawn_until_the_end_of_christmas(self) -> None:
         tz = ZoneInfo(TIMEZONE)
-        for moment in (datetime(2026, 12, 24, 23, 30, tzinfo=tz), datetime(2026, 12, 25, 11, 59, tzinfo=tz)):
-            prompt = build_persona("siema", hits=[("noc", "stary hit")], now=moment)
-            self.assertIn("ho ho ho", prompt)
-            self.assertNotIn("stary hit", prompt)
-            # mikolaj od dzieci i zboczona nocna persona nie moga sie spotkac
-            self.assertNotIn("napalon", prompt)
-            self.assertEqual(get_persona_status(moment)[0], "santa")
-        for moment, mode in ((datetime(2026, 12, 25, 12, 0, tzinfo=tz), "day"), (datetime(2026, 12, 25, 23, 0, tzinfo=tz), "night")):
-            self.assertNotIn("ho ho ho", build_persona("siema", now=moment))
+        slots = [datetime(2026, 12, 23, 0, 5, tzinfo=tz) + timedelta(minutes=30 * i) for i in range(144)]
+        moods = {mood: [slot for slot in slots if get_persona_status(slot)[0] == mood] for mood in ("santa", "day", "night")}
+        self.assertTrue(all(30 <= len(found) <= 66 for found in moods.values()), {k: len(v) for k, v in moods.items()})
+
+        santa = build_persona("siema", hits=[("noc", "stary hit")], now=moods["santa"][0])
+        self.assertIn("mikołajem", santa.lower())
+        # mikolaj od dzieci i zboczona nocna persona nie moga sie spotkac
+        self.assertNotIn("napalon", santa)
+        self.assertNotIn("stary hit", santa)
+        freaky = build_persona("siema", now=moods["night"][0])
+        self.assertIn("napalon", freaky)
+        self.assertIn("ani słowa o dzieciach", freaky)
+        self.assertNotIn("PRZEBIERANY", freaky.upper())
+
+        for moment, mode in ((datetime(2026, 12, 26, 0, 0, tzinfo=tz), "night"), (datetime(2026, 12, 26, 12, 0, tzinfo=tz), "day")):
             self.assertEqual(get_persona_status(moment)[0], mode)
+            self.assertNotIn("ŚWIĘTA", build_persona("siema", now=moment))
 
     def test_starred_replies_come_first(self) -> None:
         prompt = build_persona("siema", hits=[("pytanie", "hit z gwiazdką")], now=self.day)

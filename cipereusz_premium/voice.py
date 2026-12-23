@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import threading
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import discord
@@ -15,6 +15,7 @@ from .text import speech_text
 
 if TYPE_CHECKING:
     from .bot import CipekBot
+    from .radio import Segment
 
 log = logging.getLogger(__name__)
 
@@ -125,6 +126,9 @@ class VoiceSession:
         self.channel: discord.VoiceChannel | None = None
         self.collector = SpeechCollector()
         self.busy = False
+        self.on_air = False
+        # jeden dzwiek naraz
+        self._playing = asyncio.Lock()
         self._listen_task: asyncio.Task | None = None
         self._waiting = 0
         self._warned = False
@@ -137,13 +141,13 @@ class VoiceSession:
     def listening(self) -> bool:
         return self._listen_task is not None and not self._listen_task.done()
 
-    async def connect(self, channel: discord.VoiceChannel) -> None:
+    async def connect(self, channel: discord.VoiceChannel, *, listen: bool = True) -> None:
         self.voice_client = await channel.connect()
         self.channel = channel
         log.info("voice: dolaczono do kanalu '%s' (%s) na gildii %s", channel.name, channel.id, self.guild.id)
 
         asyncio.create_task(self.bot.tts.warm_up())
-        if self.config.voice_listen:
+        if listen and self.config.voice_listen:
             try:
                 self.voice_client.start_recording(_ListenSink(self.collector))
             except Exception:
@@ -223,25 +227,60 @@ class VoiceSession:
 
     async def speak(self, text: str) -> bool:
         text = speech_text(text)
-        if not text:
+        if not text or self.on_air:
             return False
-        return await self._speak(text)
+        async with self._playing:
+            return await self._play(await self._synthesize(text))
 
-    # --- text-to-speech -------------------------------------------------------
+    async def broadcast(self, segments: list[Segment], jingle: str) -> bool:
+        """Audycja radiowa: dzyngiel i kolejne glosy. W jej trakcie bot nikogo nie slucha."""
+        was_busy, self.busy, self.on_air = self.busy, True, True
+        following: asyncio.Task | None = None
+        try:
+            async with self._playing:
+                following = asyncio.create_task(self._synthesize(segments[0].text, segments[0].voice))
+                heard = await self._play(jingle)
+                for index in range(len(segments)):
+                    path = await following
+                    # nastepny glos powstaje, kiedy gra poprzedni, zeby nie bylo dziur
+                    following = None
+                    if index + 1 < len(segments) and self.on_air:
+                        upcoming = segments[index + 1]
+                        following = asyncio.create_task(self._synthesize(upcoming.text, upcoming.voice))
+                    if not self.on_air or self.voice_client is None:
+                        self._remove(path)
+                        break
+                    heard = await self._play(path) or heard
+                return heard
+        finally:
+            if following is not None:
+                following.add_done_callback(lambda task: self._remove(None if task.cancelled() else task.result()))
+            self.busy, self.on_air = was_busy, False
 
-    async def _speak(self, text: str) -> bool:
-        if self.voice_client is None:
+    def stop_broadcast(self) -> bool:
+        if not self.on_air:
             return False
+        self.on_air = False
+        if self.voice_client is not None:
+            self.voice_client.stop()
+        return True
 
-        for _ in range(100):
-            if not self.voice_client.is_playing():
-                break
-            await asyncio.sleep(0.1)
-
+    async def _synthesize(self, text: str, voice: str | None = None) -> str | None:
         self.bot.llm.stats.tts_requests += 1
-        path = await self.bot.tts.synthesize(text)
+        path = await self.bot.tts.synthesize(speech_text(text), voice)
         if path is None:
             self.bot.llm.stats.failures += 1
+        return path
+
+    @staticmethod
+    def _remove(path: str | None) -> None:
+        if path is not None:
+            Path(path).unlink(missing_ok=True)
+
+    async def _play(self, path: str | None, effect: str = "") -> bool:
+        """Odtwarza plik do konca i go usuwa."""
+        if path is None or self.voice_client is None:
+            self._remove(path)
             return False
 
         loop = asyncio.get_running_loop()
@@ -251,21 +290,26 @@ class VoiceSession:
             if error:
                 log.error("voice: blad odtwarzania audio: %s", error)
             loop.call_soon_threadsafe(done.set)
-            try:
-                os.remove(path)
-            except OSError:
-                pass
+            self._remove(path)
 
         try:
-            source = discord.FFmpegPCMAudio(path)
+            source = discord.FFmpegPCMAudio(path, options=f"-af {effect}" if effect else None)
             self.voice_client.play(source, after=_after)
         except Exception:
-            log.exception("voice: nie udalo sie odtworzyc odpowiedzi glosowej")
-            try:
-                os.remove(path)
-            except OSError:
-                pass
+            log.exception("voice: nie udalo sie odtworzyc dzwieku")
+            self._remove(path)
             return False
 
         await done.wait()
         return True
+
+    async def haunt(self, channel: discord.VoiceChannel, path: str, effect: str) -> None:
+        """Wchodzi, chwile milczy, mowi jedno zdanie i wychodzi."""
+        try:
+            await self.connect(channel, listen=False)
+            await asyncio.sleep(3)
+            await self._play(path, effect)
+            await asyncio.sleep(1)
+        finally:
+            self._remove(path)
+            await self.disconnect()

@@ -14,8 +14,9 @@ log = logging.getLogger(__name__)
 NIGHT_START_HOUR = 22
 NIGHT_END_HOUR = 6
 TIMEZONE = "Europe/Warsaw"
-# do tej chwili (czas polski) bot jest pijanym mikolajem, potem sam wraca do siebie
-SANTA_UNTIL = datetime(2026, 12, 25, 12, 0, tzinfo=ZoneInfo(TIMEZONE))
+# do konca swiat (czas polski) co pol godziny losuje nastroj, kazdy z szansa 1/3, potem sam wraca do dnia i nocy
+XMAS_UNTIL = datetime(2026, 12, 26, 0, 0, tzinfo=ZoneInfo(TIMEZONE))
+_XMAS_MOODS = ("santa", "day", "night")
 
 REPLY_REMINDER = (
     "[jeśli to pytanie albo prośba, zacznij od konkretnej odpowiedzi, dopiero potem zaczepka. "
@@ -40,6 +41,7 @@ _ABILITIES = """
 KTOŚ PYTA, CO UMIESZ: wymień kilka konkretów z tej listy własnymi słowami, to nie jest oskarżenie o bycie botem:
 - memy z tekstem i animacją z obrazków wrzuconych na serwer albo podesłanych, gify
 - szukanie w internecie, wikipedia, pogoda, kursy krypto, filmweb, statystyki bilarda
+- radio cipereusz na kanale głosowym (/radio albo "puść radio") z własnym sponsorem (/sponsor)
 - gadanie na kanale głosowym po /dolacz, raport z czatu po /raport, pamiętanie ludzi (/pamiec), reszta komend w /pomoc
 """.strip()
 
@@ -217,6 +219,12 @@ Pod tą brodą siedzi filozof. Kiedyś robiłeś za mikołaja w hospicjum dzieci
 - jeśli ktoś naprawdę pisze o chorobie, żałobie albo o tym, że nie chce mu się żyć, odkładasz żarty i emotki i odpowiadasz po ludzku
 """.strip()
 
+# nastroje zmieniaja sie w trakcie rozmowy, wiec w historii moze byc jeszcze mikolaj
+_AFTER_SANTA = """
+ŚWIĘTA: nastrój zmienia ci się co chwilę, niezależnie od pory dnia, więc nie udawaj, że jest noc, jeśli nie jest.
+Jeśli wcześniej w rozmowie grałeś mikołaja, ta rola się skończyła: bez "ho ho ho" i ani słowa o dzieciach czy hospicjum.
+""".strip()
+
 _SANTA_EXAMPLES: tuple[tuple[str, str], ...] = (
     ("co robisz", "siedzę w kominie i czekam aż mi przejdzie, ho ho ho, renifer prowadzi bo ja już nie mogę 🦌🥃"),
     ("dostanę coś na święta", "ho ho ho, dla ciebie mam rózgę i pół mandarynki, drugą połowę zjadł elf 🍊🧦"),
@@ -312,11 +320,17 @@ def _resolve_time(now: datetime | None = None) -> datetime:
     return now.astimezone(tz)
 
 
+def is_xmas(now: datetime | None = None) -> bool:
+    return XMAS_UNTIL - timedelta(days=5) <= _resolve_time(now) < XMAS_UNTIL
+
+
 def get_persona_status(now: datetime | None = None) -> tuple[str, datetime]:
     """Zwraca parę ('santa' | 'night' | 'day', czas w Europe/Warsaw) dla bieżącej godziny."""
     current = _resolve_time(now)
-    if SANTA_UNTIL - timedelta(days=5) <= current < SANTA_UNTIL:
-        return "santa", current
+    if is_xmas(current):
+        # z ziarnem z daty, zeby restart i /tryb pokazywaly to samo
+        slot = f"{current:%Y-%m-%d %H}:{current.minute // 30}"
+        return random.Random(slot).choice(_XMAS_MOODS), current
     is_night = current.hour >= NIGHT_START_HOUR or current.hour < NIGHT_END_HOUR
     return ("night" if is_night else "day"), current
 
@@ -362,5 +376,7 @@ def build_persona(
     )
     if mode == "santa":
         parts.append(_SANTA)
+    elif is_xmas(now):
+        parts.append(_AFTER_SANTA)
     parts.append(f"Teraz jest {_WEEKDAYS[current.weekday()]}, {current:%Y-%m-%d %H:%M}.")
     return "\n\n".join(parts)

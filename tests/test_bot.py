@@ -19,6 +19,7 @@ try:
     from cipereusz_premium.bot import _MEME_REQUEST_RE, _NO_MEME_RE, CipekBot
     from cipereusz_premium.config import load_config
     from cipereusz_premium.llm import OPENROUTER_URL, _must_reason
+    from cipereusz_premium.persona import force_mode, forced_mode
     from cipereusz_premium.memory import MessageRecord
     from cipereusz_premium.persona import REPLY_REMINDER
     from cipereusz_premium.text import fold
@@ -742,6 +743,29 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         session.disconnect.assert_not_awaited()
         await change(20, None)
         session.disconnect.assert_awaited_once()
+
+    async def test_only_admin_changes_mode_and_it_is_remembered(self) -> None:
+        self.addCleanup(force_mode, "auto")
+        command = self.bot.get_command("tryb")
+        ctx = SimpleNamespace(author=SimpleNamespace(id=1), respond=mock.AsyncMock())
+        await command.callback(ctx, "night")
+        self.assertEqual(ctx.respond.await_args.args, ("nie dla ciebie",))
+        self.assertEqual((forced_mode(), await self.bot.memory.get_setting("mode")), (None, ""))
+
+        ctx.author.id = self.bot.config.admin_user_id
+        await command.callback(ctx, "night")
+        self.assertIn("night (ustawiony", ctx.respond.await_args.kwargs["embed"].fields[0].value)
+        self.assertEqual((forced_mode(), await self.bot.memory.get_setting("mode")), ("night", "night"))
+        # kazdy moze podejrzec, nic nie zmieniajac
+        ctx.author.id = 1
+        await command.callback(ctx, "")
+        self.assertEqual(forced_mode(), "night")
+
+        ctx.author.id = self.bot.config.admin_user_id
+        await command.callback(ctx, "auto")
+        self.assertIsNone(forced_mode())
+        option = next(c for c in self.bot.pending_application_commands if c.name == "tryb").options[0]
+        self.assertEqual([choice.value for choice in option.choices], ["auto", "santa", "day", "night"])
 
     async def test_radio_and_sponsor_on_request(self) -> None:
         channel = FakeChannel(5)

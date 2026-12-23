@@ -33,7 +33,10 @@ from .persona import (
     NIGHT_START_HOUR,
     REPLY_REMINDER,
     TIMEZONE,
+    MODES,
     build_persona,
+    force_mode,
+    forced_mode,
     get_persona_status,
     is_xmas,
 )
@@ -278,7 +281,7 @@ class CipekBot(bridge.Bot):
         @self.bridge_command(name="pomoc", aliases=["komendy", "help"])
         async def pomoc(ctx: bridge.BridgeContext) -> None:
             embed = discord.Embed(title="komendy", color=discord.Color.dark_teal())
-            embed.add_field(name="info", value="/pomoc /pamiec [@ktos] /zapomnij (admin) /teczka /api /tryb /dbtest /uczsie /zbierzobrazki /dolacz /wyjdz /radio /sponsor /nawiedz (admin) /eksport /raport", inline=False)
+            embed.add_field(name="info", value="/pomoc /pamiec [@ktos] /zapomnij (admin) /teczka /api /tryb [nowy] (zmienia admin) /dbtest /uczsie /zbierzobrazki /dolacz /wyjdz /radio /sponsor /nawiedz (admin) /eksport /raport", inline=False)
             embed.set_footer(text="dziala tez z prefiksem !")
             await ctx.respond(embed=embed)
 
@@ -505,10 +508,25 @@ class CipekBot(bridge.Bot):
             await ctx.respond(embed=embed)
 
         @self.bridge_command(name="tryb", aliases=["persona", "mode"])
-        async def tryb(ctx: bridge.BridgeContext) -> None:
+        @bridge.bridge_option(
+            "nowy", str, required=False, default="", choices=list(MODES), description="(admin) ustaw tryb; auto = harmonogram"
+        )
+        async def tryb(ctx: bridge.BridgeContext, nowy: str = "") -> None:
+            """pokazuje tryb, a admin moze go zmienic"""
+            if nowy:
+                if ctx.author.id != self.config.admin_user_id:
+                    await ctx.respond("nie dla ciebie", ephemeral=True)
+                    return
+                if nowy == "santa" and not is_xmas():
+                    await ctx.respond("mikołaj wraca dopiero na święta", ephemeral=True)
+                    return
+                force_mode(nowy)
+                await self.memory.set_setting("mode", nowy)
+
             mode, now_warsaw = get_persona_status()
             embed = discord.Embed(title="tryb", color=discord.Color.dark_teal())
-            embed.add_field(name="persona", value=mode, inline=True)
+            source = "ustawiony przez admina" if forced_mode() else "auto"
+            embed.add_field(name="persona", value=f"{mode} ({source})", inline=True)
             embed.add_field(name="czas", value=f"{now_warsaw.strftime('%H:%M')} ({TIMEZONE})", inline=True)
             embed.add_field(
                 name="harmonogram",
@@ -797,6 +815,7 @@ class CipekBot(bridge.Bot):
         self._initialized = True
 
         await self.memory.open()
+        force_mode(await self.memory.get_setting("mode"))
         if self.config.memes_enabled:
             await self.gallery.open()
             self.describe_images.start()

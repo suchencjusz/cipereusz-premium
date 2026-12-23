@@ -40,8 +40,10 @@ class FakeTyping:
 class FakeChannel:
     def __init__(self, channel_id: int, past: list | None = None) -> None:
         self.id = channel_id
+        self.name = "ogolny"
         self.past = past or []
         self.sent: list[str] = []
+        self.embeds: list = []
         self.files: list = []
         self.history_args: dict = {}
         self.guild = SimpleNamespace(id=GUILD, me=object(), get_member=lambda _id: None)
@@ -50,10 +52,11 @@ class FakeChannel:
         return FakeTyping()
 
     def permissions_for(self, _member: object) -> SimpleNamespace:
-        return SimpleNamespace(send_messages=True, attach_files=True, view_channel=True)
+        return SimpleNamespace(send_messages=True, attach_files=True, view_channel=True, embed_links=True)
 
-    async def send(self, content: str, file: object = None) -> None:
+    async def send(self, content: str = "", file: object = None, embeds: object = ()) -> None:
         self.sent.append(content)
+        self.embeds += embeds
         self.files += [file] if file is not None else []
 
     async def history(self, **kwargs: object):
@@ -508,7 +511,7 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         responses: list = []
 
         async def respond(content=None, **kwargs) -> None:
-            responses.append(content if content is not None else kwargs.get("embed"))
+            responses.append(content if content is not None else kwargs.get("embed") or kwargs.get("embeds"))
 
         async def defer(**_kwargs) -> None: ...
 
@@ -537,6 +540,18 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         ctx.command.reset_cooldown.assert_not_called()
         self.assertTrue(all(0 < len(text) <= 2000 for text in [*ctx.responses, *channel.sent]))
         self.assertEqual(len(ctx.responses) + len(channel.sent), 2)
+
+    async def test_report_is_sent_as_cards(self) -> None:
+        channel = FakeChannel(5)
+        channel.past = [make_message(i, ZENOBI if i % 3 else KLAKSON, "elo", channel) for i in range(1, 10)]
+        self.answers = ["## KLIMAT\nstypa\n## OSOBY\n### zenobi | 🧹 | odkurzacz\nwciąga\n### Klakson | 🐕 | pies\nszczeka"]
+        ctx = self._ctx(ZENOBI, channel)
+        await self.bot.get_command("raport").callback(ctx, 100)
+        main, first, second = ctx.responses[0]
+        self.assertIn("stypa", main.description)
+        self.assertIn("`██████████` **Zenobi** 6 (67%)", main.fields[0].value)
+        self.assertEqual((first.author.name, second.author.name), ("zenobi", "Klakson"))
+        self.assertIn("🧹 **odkurzacz**\nwciąga", first.description)
 
     async def test_failed_report_does_not_use_cooldown(self) -> None:
         channel = FakeChannel(5)

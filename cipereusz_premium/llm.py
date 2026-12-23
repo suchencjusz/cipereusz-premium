@@ -554,8 +554,8 @@ class GroqService:
                 {
                     "role": "user",
                     "content": (
-                        "napisz szczegolowy raport z ponizszego logu czatu\n"
-                        "rozpisz sie, podaj konkrety, cytuj wazne wypowiedzi\n\n"
+                        "napisz raport z ponizszego logu czatu w ustalonym ukladzie sekcji\n"
+                        "podaj konkrety, a przy osobach i klimacie sie rozpisz\n\n"
                         f"{part}"
                     ),
                 },

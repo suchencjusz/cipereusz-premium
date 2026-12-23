@@ -13,7 +13,7 @@ import time
 import urllib.parse
 import urllib.request
 import zipfile
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -41,6 +41,7 @@ from .llm import GroqService
 from .logging_setup import setup_logging
 from .memes import ANIMATIONS, DEFAULT_FONT, FONTS, parse_meme_line, render_meme, thumbnail
 from .memory import LoreEntry, MemoryStore, MessageRecord
+from .report import build_embeds, pack_embeds, parse_report
 from .text import (
     ChatTurn,
     build_history,
@@ -507,7 +508,7 @@ class CipekBot(bridge.Bot):
                 if ctx.guild is None:
                     raise ReportError("to dziala tylko na serwerze")
                 await ctx.defer()
-                chunks = await self._make_report(ctx.channel, ilosc)
+                messages = await self._make_report(ctx.channel, ilosc)
             except Exception as exc:
                 # limit ma chronic tokeny, wiec nieudany raport go nie zuzywa
                 ctx.command.reset_cooldown(ctx)
@@ -519,9 +520,9 @@ class CipekBot(bridge.Bot):
                 await ctx.respond(message)
                 return
 
-            await ctx.respond(chunks[0])
-            for chunk in chunks[1:]:
-                await ctx.channel.send(chunk)
+            await ctx.respond(**messages[0])
+            for message in messages[1:]:
+                await ctx.channel.send(**message)
 
     async def _memory_embed(self, guild_id: int, target: Any, *, is_self: bool) -> discord.Embed | None:
         """Wszystko, co bot ma o danej osobie: opis, ksywki i wspomnienia z numerami."""
@@ -544,10 +545,13 @@ class CipekBot(bridge.Bot):
         embed.set_footer(text="kasowac moze tylko admin bota: /zapomnij <numer> albo /zapomnij wszystko @osoba")
         return embed
 
-    async def _make_report(self, channel: Any, limit: int) -> list[str]:
-        """Pobiera historie kanalu i zwraca raport pociety na wiadomosci discorda."""
+    async def _make_report(self, channel: Any, limit: int) -> list[dict[str, Any]]:
+        """Pobiera historie kanalu i zwraca raport jako argumenty dla kolejnych send()."""
         limit = max(10, min(500, int(limit)))
         records: list[str] = []
+        counts: Counter[str] = Counter()
+        authors: dict[str, Any] = {}
+        times: list[datetime] = []
         try:
             async for msg in channel.history(limit=limit, oldest_first=False):
                 if msg.author.bot:
@@ -557,6 +561,9 @@ class CipekBot(bridge.Bot):
                     continue
                 ts = msg.created_at.strftime("%Y-%m-%d %H:%M")
                 records.append(f"[{ts}] {msg.author.display_name}: {content}")
+                counts[msg.author.display_name] += 1
+                authors[msg.author.display_name] = msg.author
+                times.append(msg.created_at)
         except discord.Forbidden as exc:
             raise ReportError("nie mam uprawnien do czytania historii tego kanalu") from exc
 
@@ -566,10 +573,19 @@ class CipekBot(bridge.Bot):
         # history(oldest_first=False) daje od najnowszych
         records.reverse()
         report_text = await self.llm.generate_report("\n".join(records))
-        chunks = split_message(report_text)
+        report = parse_report(report_text)
+        if report is not None and channel.permissions_for(channel.guild.me).embed_links:
+            embeds = build_embeds(
+                report, channel_name=channel.name, counts=counts, authors=authors, first=min(times), last=max(times)
+            )
+            return [{"embeds": group} for group in pack_embeds(embeds)]
+
+        # bez prawa do kart albo gdy model pomylil uklad: ten sam raport zwyklym tekstem
+        log.warning("raport: ide zwyklym tekstem (uklad rozpoznany: %s)", report is not None)
+        chunks = split_message(discord.utils.escape_mentions(report_text))
         if not chunks:
             raise ReportError("raport wyszedl pusty, pewnie za malo materialu")
-        return chunks
+        return [{"content": chunk} for chunk in chunks]
 
     async def _build_export_zip(self) -> str:
         """Pakuje do jednego zip-a: bezpieczna kopie bazy danych, wszystkie

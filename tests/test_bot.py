@@ -85,7 +85,7 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         env = {
             "TOKEN_DISCORD": "x", "GROQ_API_KEY": "x", "DATABASE_PATH": f"{directory.name}/db.sqlite3",
             "RANDOM_REPLY_CHANCE": "0", "IMAGE_REPLY_CHANCE": "0", "MEMORY_BATCH_SIZE": "4",
-            "RANDOM_CHANNEL_ID": "0",
+            "RANDOM_CHANNEL_ID": "0", "OPENROUTER_PAID_MODEL": "",
         }
         with mock.patch.dict(os.environ, env):
             self.bot = CipekBot(load_config())
@@ -313,6 +313,43 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([await self._ask(), await self._ask()], ["z groqa"] * 2)
         self.assertEqual(calls, ["glm:free"])
         self.assertTrue(self.bot.llm._available("z-ai/glm-5.3"))
+
+    async def test_paid_model_is_asked_only_after_groq_refuses(self) -> None:
+        llm = self.bot.llm
+        llm.openrouter_paid_model = "qwen4:floor"
+        limit = httpx.Response(429, headers={"retry-after": "40"}, request=httpx.Request("POST", "http://x"))
+        refuse = mock.AsyncMock(side_effect=RateLimitError("limit", response=limit, body=None))
+        groq = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=refuse)))
+        long = {"retry-after": "40"}
+
+        calls = self._crowded_openrouter(long, long, long)
+        self.answers = ["z groqa"]
+        with mock.patch.object(llm.client, "with_options", return_value=llm.client):
+            self.assertEqual((await self._ask(), llm.stats.paid_requests), ("z groqa", 0))
+        self.assertNotIn("qwen4:floor", calls)
+
+        calls = self._crowded_openrouter("z platnego", "z platnego")
+        with mock.patch.object(llm.client, "with_options", return_value=groq):
+            self.assertEqual([await self._ask(), await self._ask()], ["z platnego"] * 2)
+        # darmowe odpoczywaja, a groq po pierwszej odmowie tez nie jest juz pytany
+        self.assertEqual((calls, refuse.await_count, llm.stats.paid_requests), (["qwen4:floor"] * 2, 1, 2))
+
+        with mock.patch.object(llm, "_groq_memory", side_effect=RuntimeError("limit")):
+            self._crowded_openrouter('{"people":[],"lore":[]}')
+            llm.openrouter.with_options = lambda **_kwargs: llm.openrouter
+            llm.openrouter_memory_model = "glm:free"
+            self.assertEqual(await llm.extract_memory("log"), {"people": [], "lore": []})
+
+    async def test_description_falls_back_to_paid_model(self) -> None:
+        llm = self.bot.llm
+        long = {"retry-after": "40"}
+        calls = self._crowded_openrouter(long, long, "Kot.")
+        llm.openrouter.with_options = lambda **_kwargs: llm.openrouter
+        llm.openrouter_vision_model, llm.openrouter_vision_backup_models = "g31:free", ("g26:free",)
+        llm.openrouter_paid_model = "qwen4:floor"
+        self.assertEqual(await llm.describe_image(b"jpeg"), "Kot.")
+        self.assertEqual(calls, ["g31:free", "g26:free", "qwen4:floor"])
+        self.assertTrue(llm.can_describe)
 
     async def test_says_so_when_every_model_is_limited(self) -> None:
         response = httpx.Response(429, request=httpx.Request("POST", "http://x"))

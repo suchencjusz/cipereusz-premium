@@ -30,6 +30,7 @@ class BotConfig:
     openrouter_memory_model: str
     openrouter_backup_models: tuple[str, ...]
     openrouter_vision_backup_models: tuple[str, ...]
+    openrouter_paid_model: str
     database_path: str
     random_reply_chance: float
     idle_seconds: int
@@ -142,6 +143,7 @@ def load_config() -> BotConfig:
         openrouter_vision_backup_models=_env_list(
             "OPENROUTER_VISION_BACKUP_MODELS", "google/gemma-4-26b-a4b-it:free"
         ),
+        openrouter_paid_model=os.getenv("OPENROUTER_PAID_MODEL", "qwen/qwen4-35b-a3b:floor").strip(),
         database_path=database_path,
         random_reply_chance=float(os.getenv("RANDOM_REPLY_CHANCE", "0.05")),
         idle_seconds=int(os.getenv("IDLE_SECONDS", "7200")),

@@ -211,6 +211,7 @@ class CipekBot(bridge.Bot):
             openrouter_memory_model=config.openrouter_memory_model,
             openrouter_backup_models=config.openrouter_backup_models,
             openrouter_vision_backup_models=config.openrouter_vision_backup_models,
+            openrouter_paid_model=config.openrouter_paid_model,
         )
         self.stt = SpeechToText(config, self.llm)
         self.recent_messages: dict[int, deque[MessageRecord]] = defaultdict(
@@ -434,6 +435,7 @@ class CipekBot(bridge.Bot):
             embed.add_field(name="tts", value=str(stats.tts_requests), inline=True)
             embed.add_field(name="tool", value=str(stats.tool_calls), inline=True)
             embed.add_field(name="fail", value=str(stats.failures), inline=True)
+            embed.add_field(name="platne", value=str(stats.paid_requests), inline=True)
             embed.add_field(name="tokens", value=str(stats.total_tokens), inline=True)
             embed.add_field(name="prompt", value=str(stats.prompt_tokens), inline=True)
             embed.add_field(name="completion", value=str(stats.completion_tokens), inline=True)

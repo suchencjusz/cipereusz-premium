@@ -6,6 +6,8 @@ from types import SimpleNamespace
 from unittest import mock
 
 try:
+    import discord
+
     from cipereusz_premium.stt import STT_PROMPT, SpeechToText, addresses_bot, to_wav, to_whisper_audio
     from cipereusz_premium.voice import SpeechCollector, VoiceSession
 except ImportError as exc:
@@ -117,6 +119,13 @@ class TestVoiceSession(unittest.IsolatedAsyncioTestCase):
         session = self._session("")
         await session.handle_speech(ZENOBI, pcm(1, 3000))
         session.bot.reply_to_voice.assert_not_awaited()
+
+    async def test_unknown_speaker_gets_a_name(self) -> None:
+        session = self._session("cipek elo")
+        session.guild = SimpleNamespace(get_member=lambda _id: None, fetch_member=mock.AsyncMock(return_value=ZENOBI))
+        await session.handle_speech(discord.Object(id=10), pcm(1, 3000))
+        session.guild.fetch_member.assert_awaited_once_with(10)
+        session.bot.reply_to_voice.assert_awaited_once_with(session, ZENOBI, "cipek elo")
 
     async def test_busy_bot_does_not_even_transcribe(self) -> None:
         session = self._session("cipek")

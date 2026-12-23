@@ -188,7 +188,8 @@ class CipekBot(bridge.Bot):
             intents=intents,
             help_command=None,
             max_messages=128,
-            member_cache_flags=discord.MemberCacheFlags.none(),
+            # tylko osoby z kanalow glosowych: bez tego rozmowca na glosie jest samym id, bez nicku
+            member_cache_flags=discord.MemberCacheFlags(voice=True, joined=False),
             chunk_guilds_at_startup=False,
         )
         self.config = config
@@ -782,8 +783,9 @@ class CipekBot(bridge.Bot):
         if channel is None:
             return
 
-        humans = [m for m in channel.members if not m.bot]
-        if not humans:
+        # voice_states zna wszystkich na kanale, takze osoby, ktorych nicku bot jeszcze nie ma
+        present = set(channel.voice_states) - {self.user.id}
+        if all(getattr(member.guild.get_member(user_id), "bot", False) for user_id in present):
             log.info("voice: kanal opustoszal, opuszczam (gildia=%s)", member.guild.id)
             await session.disconnect()
             self.voice_sessions.pop(member.guild.id, None)
@@ -1226,7 +1228,7 @@ class CipekBot(bridge.Bot):
         channel = self.get_channel(session.text_channel_id)
         if channel is None:
             return
-        name = getattr(user, "display_name", None) or str(user)
+        name = getattr(user, "display_name", None) or "ktoś z głosowego"
         text = truncate_words(text, _TURN_MAX_CHARS)
         await self._load_history(channel)
         heard_at = discord.utils.time_snowflake(discord.utils.utcnow())

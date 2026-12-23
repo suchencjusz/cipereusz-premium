@@ -210,11 +210,23 @@ class VoiceSession:
             return
         self.busy = True
         try:
-            await self.bot.reply_to_voice(self, user, text)
+            user = await self._full_member(user)
+            if not getattr(user, "bot", False):
+                await self.bot.reply_to_voice(self, user, text)
         except Exception:
             log.exception("voice: odpowiedz na glos nieudana")
         finally:
             self.busy = False
+
+    async def _full_member(self, user: Any) -> Any:
+        """Osoby spoza pamieci podrecznej py-cord oddaje jako discord.Object (samo id), wiec trzeba o nie dopytac."""
+        if hasattr(user, "display_name"):
+            return user
+        try:
+            return self.guild.get_member(user.id) or await self.guild.fetch_member(user.id)
+        except discord.HTTPException as exc:
+            log.warning("voice: nie znam nicku osoby %s: %s", user.id, exc)
+            return user
 
     # --- mowienie odpowiedzi -------------------------------------------------
     # na glos idzie dokladnie ten sam tekst co na czat, bez osobnej generacji

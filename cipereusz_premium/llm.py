@@ -5,6 +5,7 @@ import base64
 import json
 import logging
 import time
+from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
@@ -49,6 +50,14 @@ _PAID_WAIT = 15.0
 _MIN_FREE_WAIT = 4.0
 # wspolna pauza wszystkich darmowych modeli, gdy skonczyl sie limit konta (20 na minute albo dzienny)
 _ALL_FREE = ":free"
+
+
+# platny model to ostatnia szansa, wiec po bledzie wraca szybko, zamiast odpoczywac jak darmowe
+_PAID_MAX_PAUSE = 20.0
+
+
+class NoModelError(Exception):
+    """Kazdy model ma teraz limit albo blad."""
 
 
 class EmptyResponseError(Exception):
@@ -98,6 +107,38 @@ async def ask_openrouter(client: openai.AsyncOpenAI, model: str, max_tokens: int
     )
     check_response(response)
     return response
+
+
+def _reason(exc: Exception) -> str:
+    """Powod odmowy modelu po ludzku, do /api."""
+    status = getattr(exc, "status_code", None)
+    text = str(exc).lower()
+    if status == 429:
+        if "per day" in text:
+            return "dzienny limit"
+        if "per minute" in text:
+            return "limit na minutę"
+        return "limit konta" if _account_pause(exc) is not None else "zapchany"
+    if status == 402:
+        return "brak środków albo limit klucza"
+    if status == 404:
+        return "niedostępny albo zablokowany w ustawieniach prywatności"
+    if status in (401, 403):
+        return "klucz odrzucony"
+    if isinstance(exc, (TimeoutError, openai.APITimeoutError)):
+        return "za wolny"
+    if isinstance(exc, EmptyResponseError):
+        return "pusta odpowiedź"
+    return f"błąd {status or type(exc).__name__}"
+
+
+def _refused(response: Any) -> bool:
+    """gpt-oss potrafi odmowic grania wulgarnej persony jednym grzecznym zdaniem."""
+    message = response.choices[0].message
+    text = (message.content or "").strip().lower().replace("’", "'")
+    return not getattr(message, "tool_calls", None) and len(text) < 200 and text.startswith(
+        ("i'm sorry", "sorry, but", "i can't", "przykro mi, ale nie", "przepraszam, ale nie", "nie mogę w tym pomóc")
+    )
 
 
 def groq_options(model: str, max_tokens: int) -> dict[str, Any]:
@@ -193,7 +234,7 @@ class GroqService:
         openrouter_memory_model: str = "",
         openrouter_backup_models: tuple[str, ...] = (),
         openrouter_vision_backup_models: tuple[str, ...] = (),
-        openrouter_paid_model: str = "",
+        openrouter_paid_models: tuple[str, ...] = (),
         reply_wait: float = 8.0,
     ) -> None:
         self.client = AsyncGroq(api_key=api_key, timeout=None)
@@ -208,7 +249,10 @@ class GroqService:
         self.openrouter_memory_model = openrouter_memory_model or openrouter_model
         self.openrouter_backup_models = openrouter_backup_models
         self.openrouter_vision_backup_models = openrouter_vision_backup_models
-        self.openrouter_paid_model = openrouter_paid_model
+        self.openrouter_paid_models = openrouter_paid_models
+        # do /api: ile razy ktory model odpowiedzial i czemu ostatnio odmowil
+        self.answered: Counter[str] = Counter()
+        self._last_reason: dict[str, str] = {}
         self.reply_wait = reply_wait
         self._paused_until: dict[str, float] = {}
         self.tools = tools
@@ -232,7 +276,10 @@ class GroqService:
 
     def _pause(self, model: str, exc: Exception) -> float:
         seconds = _pause_after(exc)
+        if model in self.openrouter_paid_models:
+            seconds = min(seconds, _PAID_MAX_PAUSE)
         self._paused_until[model] = time.monotonic() + seconds
+        self._last_reason[model] = _reason(exc)
         log.warning("model %s odpada na %.0fs, biore nastepny: %s", model, seconds, str(exc)[:300] or type(exc).__name__)
         return seconds
 
@@ -244,7 +291,41 @@ class GroqService:
         return list(dict.fromkeys((model, *backups)))
 
     def _paid_models(self) -> list[str]:
-        return [self.openrouter_paid_model] if self.openrouter is not None and self.openrouter_paid_model else []
+        return list(self.openrouter_paid_models) if self.openrouter is not None else []
+
+    def model_status(self) -> list[str]:
+        """Modele w kolejnosci pytania, ze stanem kazdego."""
+        chat = self._free_models(self.openrouter_model)
+        images = self._free_models(self.openrouter_vision_model, vision=True)
+        chain = dict.fromkeys(filter(None, (*chat, *images, self.chat_model, self.fallback_model, *self._paid_models())))
+        lines = []
+        for model in chain:
+            keys = (model, _ALL_FREE) if model.endswith(_ALL_FREE) else (model,)
+            left = max(self._paused_until.get(key, 0.0) for key in keys) - time.monotonic()
+            tags = [
+                "płatny" if model in self.openrouter_paid_models else "",
+                "tylko obrazki" if model in images and model not in chat else "",
+            ]
+            wait = f"{left / 60:.0f} min" if left >= 90 else f"{max(1, left):.0f} s"
+            state = "gotowy" if left <= 0 else f"wraca za {wait}, {self._last_reason.get(model, 'limit konta')}"
+            label = ", ".join(filter(None, (*tags, state)))
+            lines.append(f"{'🟢' if left <= 0 else '🔴'} `{model}` {label}, odpowiedzi od startu: {self.answered[model]}")
+        return lines
+
+    async def openrouter_spending(self) -> str:
+        """Ile klucz juz wydal i ile mu zostalo; pusty tekst, gdy nie da sie sprawdzic."""
+        if self.openrouter is None:
+            return ""
+        try:
+            data = (await self.openrouter.with_options(timeout=5.0).get("/key", cast_to=object))["data"]  # type: ignore[index]
+            left = data.get("limit_remaining")
+            text = f"wydane {float(data['usage']):.3f} $, " + (
+                "klucz bez limitu" if left is None else f"do limitu klucza zostało {float(left):.2f} $"
+            )
+            return text + (", konto nigdy nie doładowane, płatne modele nie ruszą" if data.get("is_free_tier") else "")
+        except Exception as exc:
+            log.warning("openrouter: nie moge sprawdzic wydatkow: %s", exc)
+            return ""
 
     async def _ask_free(
         self, free_model: str, max_tokens: int, seconds: float, *, vision: bool = False, **kwargs: Any
@@ -278,7 +359,9 @@ class GroqService:
                 try:
                     # timeout klienta liczy tylko cisze na laczu, a zapchany model potrafi saczyc odpowiedz minutami
                     async with asyncio.timeout(deadline - time.monotonic()):
-                        return await ask_openrouter(client, model, max_tokens, **kwargs), model
+                        response = await ask_openrouter(client, model, max_tokens, **kwargs)
+                    self.answered[model] += 1
+                    return response, model
                 except Exception as exc:  # cokolwiek sie stanie, kolej na nastepny
                     seconds = self._pause(model, exc)
                     account_seconds = _account_pause(exc)
@@ -327,6 +410,10 @@ class GroqService:
                     response = await client.chat.completions.create(
                         model=impatient, **groq_options(impatient, max_tokens), **kwargs
                     )
+                if has_paid and "gpt-oss" in impatient and _refused(response):
+                    log.warning("groq %s odmowil grania persony, biore nastepny", impatient)
+                    continue
+                self.answered[impatient] += 1
                 return response, impatient
             except RateLimitError as exc:
                 self._pause(impatient, exc)
@@ -344,9 +431,12 @@ class GroqService:
 
         # ostatnia deska ratunku: biblioteka groq sama czeka na limit, chyba ze rozmowca juz sie naczekal
         model = fallback or model
+        if has_paid and not patient and not self._available(model):
+            raise NoModelError("wszystkie modele maja limit albo blad, stan pokazuje /api")
         client = self.client.with_options(max_retries=0) if has_paid and not patient else self.client
         async with asyncio.timeout(_SLOW_TIMEOUT):
             response = await client.chat.completions.create(model=model, **groq_options(model, max_tokens), **kwargs)
+        self.answered[model] += 1
         return response, model
 
     async def generate_reply(

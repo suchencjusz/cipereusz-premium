@@ -9,6 +9,12 @@ def _env_list(name: str, default: str) -> tuple[str, ...]:
     return tuple(item.strip() for item in os.getenv(name, default).split(",") if item.strip())
 
 
+def _optional(name: str, default: str) -> tuple[str, ...]:
+    """Jak _env_list, ale puste pole znaczy domyslne, a wylacza slowo none."""
+    models = tuple(item.strip() for item in (os.getenv(name) or default).split(",") if item.strip())
+    return () if models == ("none",) else models
+
+
 def _env_bool(name: str, default: bool) -> bool:
     value = os.getenv(name)
     if value is None:
@@ -30,7 +36,7 @@ class BotConfig:
     openrouter_memory_model: str
     openrouter_backup_models: tuple[str, ...]
     openrouter_vision_backup_models: tuple[str, ...]
-    openrouter_paid_model: str
+    openrouter_paid_models: tuple[str, ...]
     reply_wait: float
     database_path: str
     random_reply_chance: float
@@ -137,17 +143,21 @@ def load_config() -> BotConfig:
         groq_api_key=os.environ["GROQ_API_KEY"],
         groq_chat_model=os.getenv("GROQ_CHAT_MODEL", "meta-llama/llama-4-scout-17b-16e-instruct"),
         groq_vision_model=os.getenv("GROQ_VISION_MODEL", "meta-llama/llama-4-scout-17b-16e-instruct"),
-        groq_fallback_model=os.getenv("GROQ_FALLBACK_MODEL", "").strip(),
+        groq_fallback_model="".join(_optional("GROQ_FALLBACK_MODEL", "openai/gpt-oss-120b")[:1]),
         groq_memory_model=os.getenv("GROQ_MEMORY_MODEL", "").strip(),
         openrouter_api_key=os.getenv("OPENROUTER_API_KEY", "").strip(),
         openrouter_model=os.getenv("OPENROUTER_MODEL", "").strip(),
         openrouter_vision_model=os.getenv("OPENROUTER_VISION_MODEL", "").strip(),
         openrouter_memory_model=os.getenv("OPENROUTER_MEMORY_MODEL", "").strip(),
-        openrouter_backup_models=_env_list("OPENROUTER_BACKUP_MODELS", ""),
+        openrouter_backup_models=_optional(
+            "OPENROUTER_BACKUP_MODELS", "google/gemma-4-31b-it:free,google/gemma-4-26b-a4b-it:free"
+        ),
         openrouter_vision_backup_models=_env_list(
             "OPENROUTER_VISION_BACKUP_MODELS", "google/gemma-4-26b-a4b-it:free"
         ),
-        openrouter_paid_model=os.getenv("OPENROUTER_PAID_MODEL", "qwen/qwen4-35b-a3b:floor").strip(),
+        openrouter_paid_models=_env_list(
+            "OPENROUTER_PAID_MODEL", "qwen/qwen4-35b-a3b:floor,google/gemma-4-26b-a4b-it:floor"
+        ),
         reply_wait=max(2.0, float(os.getenv("REPLY_WAIT_SECONDS", "8"))),
         database_path=database_path,
         random_reply_chance=float(os.getenv("RANDOM_REPLY_CHANCE", "0.05")),

@@ -80,6 +80,7 @@ class BotConfig:
     voice_tts_model_dir: str
     haunt_enabled: bool
     haunt_min_days: float
+    ideas_enabled: bool
     memory_pending_cap: int
     log_level: str
     log_file: str
@@ -200,6 +201,7 @@ def load_config() -> BotConfig:
         voice_tts_local_voice=os.getenv("VOICE_TTS_LOCAL_VOICE", "").strip() or "pl_PL-meski_wg_glos-medium",
         voice_tts_model_dir=os.path.join(os.path.dirname(database_path) or ".", "piper"),
         haunt_enabled=_env_bool("HAUNT_ENABLED", True),
+        ideas_enabled=_env_bool("IDEAS_ENABLED", True),
         haunt_min_days=max(0.5, float(os.getenv("HAUNT_MIN_DAYS", "3"))),
         memory_pending_cap=memory_pending_cap,
         log_level=log_level,

@@ -678,6 +678,60 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         await change(20, None)
         session.disconnect.assert_awaited_once()
 
+    async def test_radio_and_sponsor_on_request(self) -> None:
+        channel = FakeChannel(5)
+        channel.past = [make_message(1, ZENOBI, "zjadłem karpia", channel)]
+        session = SimpleNamespace(voice_client=object(), broadcast=mock.AsyncMock(), speak=mock.AsyncMock())
+        self.bot.voice_sessions[GUILD] = session
+        said: list[str] = []
+
+        async def say(text: str) -> None:
+            said.append(text)
+
+        async def ask(text: str) -> bool:
+            return await self.bot._radio_request(channel.guild, channel, KLAKSON, text, say)
+
+        self.assertTrue(await ask("ustaw sponsora Żabka"))
+        self.assertTrue(await ask("cipek zmień sponsora na Budex"))
+        self.assertTrue(await ask("kto jest sponsorem?"))
+        self.assertEqual(said[-1], "sponsorem radia jest Budex")
+        self.assertFalse(await ask("co tam"))
+
+        self.answers = ["## WIADOMOŚCI\nzenobi zjadł karpia\n## SPONSOR\nbudex"]
+        self.bot.tts.load_extra = mock.AsyncMock()
+        with mock.patch("cipereusz_premium.bot._fetch_url", side_effect=OSError("brak sieci")):
+            self.assertTrue(await ask("cipek puść radio"))
+            await ask("puść radio")
+        prompt = self.requests[0]["messages"][1]["content"]
+        for expected in ("SPONSOR: Budex", "Zenobi: zjadłem karpia", "meteorolog zaginął"):
+            self.assertIn(expected, prompt)
+        self.assertEqual([segment.text for segment in session.broadcast.await_args.args[0]], ["zenobi zjadł karpia", "budex"])
+        self.assertEqual(channel.embeds[0].title, "📻 radio cipereusz")
+        self.assertIn("antena stygnie", said[-1])
+        self.assertEqual((len(self.requests), self.bot._radio_on), (1, set()))
+
+    async def test_haunting_picks_a_listener_and_is_denied_later(self) -> None:
+        state = SimpleNamespace(deaf=False, self_deaf=False)
+        rights = SimpleNamespace(view_channel=True, connect=True, speak=True)
+        channel = SimpleNamespace(
+            voice_states={10: state, 20: SimpleNamespace(deaf=False, self_deaf=True), 30: state}, permissions_for=lambda _me: rights,
+        )
+        people = {10: ZENOBI, 20: KLAKSON, 30: SimpleNamespace(id=30, display_name="Muzyk", bot=True)}
+        guild = SimpleNamespace(id=GUILD, me=object(), voice_channels=[channel], afk_channel=None, get_member=people.get)
+        self.bot.tts.warm_up = mock.AsyncMock()
+        self.bot.tts.synthesize = mock.AsyncMock(return_value="/tmp/nie-ma-takiego-pliku.wav")
+        # bot i ktos z wylaczonym dzwiekiem sie nie licza
+        self.assertEqual(await self.bot._haunt(guild, min_people=2), "nie ma kogo nawiedzic")
+
+        self.answers = ["zenobi, lodówka pamięta karpia."]
+        with mock.patch("cipereusz_premium.bot.VoiceSession.haunt", mock.AsyncMock()) as haunt:
+            self.assertEqual(await self.bot._haunt(guild, min_people=1), "")
+        haunt.assert_awaited_once()
+        self.assertEqual(self.bot.voice_sessions, {})
+        note = await self.bot._haunt_note(GUILD, "to ty nas nawiedziłeś w nocy?")
+        self.assertIn("lodówka pamięta karpia", note[0])
+        self.assertEqual(await self.bot._haunt_note(GUILD, "co tam"), [])
+
     async def test_voice_reply_quotes_speech_and_speaks_the_same_text(self) -> None:
         channel = FakeChannel(5)
         session = SimpleNamespace(text_channel_id=5, guild=SimpleNamespace(id=GUILD), speak=mock.AsyncMock())

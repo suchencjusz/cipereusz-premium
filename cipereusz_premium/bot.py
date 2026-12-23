@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
-from typing import Any
+from typing import Any, Awaitable, Callable
 import sys
 
 import discord
@@ -35,12 +35,29 @@ from .persona import (
     TIMEZONE,
     build_persona,
     get_persona_status,
+    is_xmas,
 )
 from .gallery import Gallery, Picture
 from .llm import GroqService
 from .logging_setup import setup_logging
 from .memes import ANIMATIONS, DEFAULT_FONT, FONTS, parse_meme_line, render_meme, thumbnail
 from .memory import LoreEntry, MemoryStore, MessageRecord
+from .radio import (
+    EXTRA_VOICES,
+    HAUNT_EFFECT,
+    HAUNT_PERSONA,
+    RADIO_PERSONA,
+    WEATHER_URL,
+    asks_sponsor,
+    clean_sponsor,
+    describe_weather,
+    new_sponsor,
+    parse_script,
+    radio_embed,
+    stops_radio,
+    wants_radio,
+    write_jingle,
+)
 from .report import build_embeds, pack_embeds, parse_report
 from .text import (
     ChatTurn,
@@ -49,11 +66,12 @@ from .text import (
     drop_raw_mentions,
     drop_urls,
     fold,
+    speech_text,
     split_message,
     truncate_words,
     worth_learning,
 )
-from .tools import create_default_tools
+from .tools import _fetch_url, create_default_tools
 from .stt import SpeechToText, addresses_bot
 from .tts import TextToSpeech
 from .voice import VoiceSession
@@ -110,6 +128,12 @@ _STAR_THRESHOLD = 2
 _HIT_MAX_CHARS = 250
 _EMPTY_REPLY = "no i sie zesralo"
 _BUSY_REPLY = "za dużo was naraz i zabrakło mi tchu, zapytaj jeszcze raz za minutę"
+# tyle odpoczywa radio miedzy audycjami
+_RADIO_COOLDOWN = 120
+_RADIO_LOG_CHARS = 7000
+# w godzinach duchow kazda minuta ma taka szanse na nawiedzenie (srednio raz na poltorej godziny)
+_HAUNT_CHANCE = 1 / 90
+_HAUNT_TALK_RE = re.compile(r"\b(?:nawiedz|duch|noc|wszed|wchodz|kanal|glos|strasz|slysz|opetan)")
 # prosba o mema, a nie samo slowo "mem" w rozmowie
 _MEME_WORD = r"\bmem(?:a|y|e|em|ow|k\w*|ik\w*|esk\w*)?\b"
 _MAKE = r"\b(?:zrob(?:cie|ze)?|rob|przerob(?:cie|ze)?|stworz\w*|(?:wy)?generuj\w*|narysuj\w*|machnij\w*)\b"
@@ -127,6 +151,10 @@ _MEME_TOPIC_RE = re.compile(r"\b(?:mem(?!or|bran)|obraz(?:ek|k)|zdjec|fotk|gif)"
 _DESCRIBE_BREAK = 600
 _ARCHIVE_MAX_BYTES = 25 * 1024 * 1024
 _FONT_LIST = ", ".join(f"{name} ({mood})" for name, (_file, mood) in FONTS.items())
+
+
+_RADIO_MAX_TOKENS = 1100
+Say = Callable[[str], Awaitable[Any]]
 
 
 class ReportError(Exception):
@@ -239,6 +267,8 @@ class CipekBot(bridge.Bot):
         self._kranus_cache: list[str] = []
         self._kranus_cache_time: datetime | None = None
         self.voice_sessions: dict[int, VoiceSession] = {}
+        self._radio_on: set[int] = set()
+        self._radio_next: dict[int, float] = {}
         self._initialized = False
         self._register_commands()
         self._register_tools()
@@ -247,7 +277,7 @@ class CipekBot(bridge.Bot):
         @self.bridge_command(name="pomoc", aliases=["komendy", "help"])
         async def pomoc(ctx: bridge.BridgeContext) -> None:
             embed = discord.Embed(title="komendy", color=discord.Color.dark_teal())
-            embed.add_field(name="info", value="/pomoc /pamiec [@ktos] /zapomnij (admin) /teczka /api /tryb /dbtest /uczsie /zbierzobrazki /dolacz /wyjdz /eksport /raport", inline=False)
+            embed.add_field(name="info", value="/pomoc /pamiec [@ktos] /zapomnij (admin) /teczka /api /tryb /dbtest /uczsie /zbierzobrazki /dolacz /wyjdz /radio /sponsor /nawiedz (admin) /eksport /raport", inline=False)
             embed.set_footer(text="dziala tez z prefiksem !")
             await ctx.respond(embed=embed)
 
@@ -386,18 +416,10 @@ class CipekBot(bridge.Bot):
 
             await ctx.defer()
 
-            session = self.voice_sessions.get(ctx.guild.id)
-            if session is not None and session.voice_client is not None:
-                await session.disconnect()
-
-            session = VoiceSession(self, ctx.guild, ctx.channel.id)
-            self.voice_sessions[ctx.guild.id] = session
-
             try:
-                await session.connect(author_voice.channel)
+                session = await self._join_voice(ctx.guild, author_voice.channel, ctx.channel.id)
             except Exception as exc:
                 log.exception("nie udalo sie dolaczyc do kanalu glosowego na gildii %s", ctx.guild.id)
-                self.voice_sessions.pop(ctx.guild.id, None)
                 await ctx.respond(f"nie udalo sie dolaczyc: {type(exc).__name__}")
                 return
 
@@ -425,6 +447,36 @@ class CipekBot(bridge.Bot):
 
             await session.disconnect()
             await ctx.respond("no to nara")
+
+        @self.bridge_command(name="radio")
+        async def radio(ctx: bridge.BridgeContext) -> None:
+            """serwis radiowy z ostatniej doby na tym kanale"""
+            if ctx.guild is None:
+                await ctx.respond("to dziala tylko na serwerze")
+                return
+            await ctx.defer()
+            await self.run_radio(ctx.guild, ctx.channel, ctx.author, ctx.respond)
+
+        @self.bridge_command(name="sponsor")
+        @bridge.bridge_option("nazwa", str, required=False, default="", description="kto ma byc sponsorem; puste = pokaz obecnego")
+        async def sponsor(ctx: bridge.BridgeContext, *, nazwa: str = "") -> None:
+            """ustawia sponsora radia, nowy nadpisuje poprzedniego"""
+            if ctx.guild is None:
+                await ctx.respond("to dziala tylko na serwerze")
+                return
+            name = clean_sponsor(nazwa)
+            await ctx.respond(
+                await self._set_sponsor(ctx.guild.id, name) if name else await self._sponsor_info(ctx.guild.id)
+            )
+
+        @self.bridge_command(name="nawiedz")
+        async def nawiedz(ctx: bridge.BridgeContext) -> None:
+            """(admin) nawiedza kanal glosowy od razu"""
+            if ctx.author.id != self.config.admin_user_id or ctx.guild is None:
+                await ctx.respond("nie dla ciebie", ephemeral=True)
+                return
+            await ctx.defer(ephemeral=True)
+            await ctx.respond(await self._haunt(ctx.guild, min_people=1) or "zrobione, ja nic nie wiem", ephemeral=True)
 
         @self.bridge_command(name="api", aliases=["apiinfo", "requests"])
         async def api(ctx: bridge.BridgeContext) -> None:
@@ -454,7 +506,7 @@ class CipekBot(bridge.Bot):
             embed.add_field(name="czas", value=f"{now_warsaw.strftime('%H:%M')} ({TIMEZONE})", inline=True)
             embed.add_field(
                 name="harmonogram",
-                value=f"noc: {NIGHT_START_HOUR:02d}:00-{NIGHT_END_HOUR - 1:02d}:59 | dzien: {NIGHT_END_HOUR:02d}:00-{NIGHT_START_HOUR - 1:02d}:59",
+                value="do konca 25 grudnia co pol godziny losowanie: santa, day albo night" if is_xmas() else f"noc: {NIGHT_START_HOUR:02d}:00-{NIGHT_END_HOUR - 1:02d}:59 | dzien: {NIGHT_END_HOUR:02d}:00-{NIGHT_START_HOUR - 1:02d}:59",
                 inline=False,
             )
             await ctx.respond(embed=embed)
@@ -745,12 +797,15 @@ class CipekBot(bridge.Bot):
 
         self.idle_watchdog.start()
         self.random_ping_watchdog.start()
+        if self.config.voice_enabled and self.config.haunt_enabled:
+            self.haunt_watchdog.start()
 
         await self.sync_commands()
 
     async def close(self) -> None:
         self.idle_watchdog.cancel()
         self.random_ping_watchdog.cancel()
+        self.haunt_watchdog.cancel()
         self.describe_images.cancel()
         for task in self._archive_tasks:
             task.cancel()
@@ -1072,6 +1127,7 @@ class CipekBot(bridge.Bot):
         system_prompt = "\n\n".join((
             build_persona(message_text, await self.memory.get_hits(guild_id, limit=2)),
             memory_section,
+            *await self._haunt_note(guild_id, message_text),
             "Wiadomości innych mają postać \"nick: tekst\". Ty piszesz sam tekst.",
         ))
         tools = self.tools.schemas_for(topic) if message_text else []
@@ -1172,9 +1228,16 @@ class CipekBot(bridge.Bot):
         self, message: discord.Message, *, voice_session: "VoiceSession | None" = None
     ) -> None:
         guild_id = message.guild.id if message.guild is not None else 0
+        content = self._turn_text(message)
+
+        if message.guild is not None and not message.author.bot:
+            async def say(text: str) -> None:
+                await message.reply(text, mention_author=False)
+
+            if await self._radio_request(message.guild, message.channel, message.author, content, say):
+                return
 
         async with message.channel.typing():
-            content = self._turn_text(message)
             prompt = f"{message.author.display_name}: {content}"
             topic = content
             image_bytes = await self._first_image_bytes(message)
@@ -1229,6 +1292,8 @@ class CipekBot(bridge.Bot):
             return
         name = getattr(user, "display_name", None) or "ktoś z głosowego"
         text = truncate_words(text, _TURN_MAX_CHARS)
+        if await self._radio_request(session.guild, channel, user, text, channel.send):
+            return
         await self._load_history(channel)
         heard_at = discord.utils.time_snowflake(discord.utils.utcnow())
 
@@ -1249,6 +1314,225 @@ class CipekBot(bridge.Bot):
         await channel.send(f"> {name}: {discord.utils.escape_mentions(text)}\n{draft.content}", **draft.files)
         await self._mark_lore_used(draft)
         await session.speak(draft.text)
+
+    async def _join_voice(self, guild: discord.Guild, voice_channel: Any, text_channel_id: int) -> VoiceSession:
+        previous = self.voice_sessions.pop(guild.id, None)
+        if previous is not None and previous.voice_client is not None:
+            await previous.disconnect()
+        session = VoiceSession(self, guild, text_channel_id)
+        self.voice_sessions[guild.id] = session
+        try:
+            await session.connect(voice_channel)
+        except Exception:
+            self.voice_sessions.pop(guild.id, None)
+            raise
+        return session
+
+    # --- radio ---------------------------------------------------------------
+
+    async def _sponsor_info(self, guild_id: int) -> str:
+        name = await self.memory.get_setting(f"sponsor:{guild_id}")
+        return f"sponsorem radia jest {name}" if name else "radio nie ma sponsora, ustaw go przez /sponsor"
+
+    async def _set_sponsor(self, guild_id: int, name: str) -> str:
+        name = discord.utils.escape_mentions(name)
+        await self.memory.set_setting(f"sponsor:{guild_id}", name)
+        return f"zaksięgowane, sponsorem radia cipereusz jest teraz {name}"
+
+    async def _radio_request(self, guild: discord.Guild, channel: Any, author: Any, text: str, say: Say) -> bool:
+        """Radio zamowione zwyklym zdaniem, na czacie albo na glos. False, gdy to nie o radiu."""
+        session = self.voice_sessions.get(guild.id)
+        name = new_sponsor(text)
+        if name or asks_sponsor(text):
+            answer = await self._set_sponsor(guild.id, name) if name else await self._sponsor_info(guild.id)
+            await say(answer)
+            if session is not None:
+                await session.speak(answer)
+        elif stops_radio(text):
+            stopped = session is not None and session.stop_broadcast()
+            await say("dobra, schodzę z anteny" if stopped else "przecież nic nie nadaję")
+        elif wants_radio(text):
+            await self.run_radio(guild, channel, author, say)
+        else:
+            return False
+        return True
+
+    async def _radio_prompt(self, guild_id: int, channel: Any) -> str:
+        lines: list[str] = []
+        try:
+            async for message in channel.history(limit=300, after=_now() - timedelta(days=1), oldest_first=False):
+                content = self._turn_text(message)
+                if content and not message.author.bot and not content.startswith(("!", "/")):
+                    lines.append(f"{message.author.display_name}: {content}")
+        except discord.HTTPException as exc:
+            log.warning("radio: nie moge przeczytac kanalu: %s", exc)
+        try:
+            weather = describe_weather(await asyncio.to_thread(_fetch_url, WEATHER_URL, 8))
+        except Exception as exc:
+            log.warning("radio: brak pogody: %s", exc)
+            weather = "brak, meteorolog zaginął; powiedz to słuchaczom i nie podawaj żadnych liczb"
+        sponsor = await self.memory.get_setting(f"sponsor:{guild_id}")
+        lines.reverse()
+        return (
+            f"TERAZ: {_now_local():%Y-%m-%d %H:%M}\nDANE POGODOWE: {weather}\n"
+            f"SPONSOR: {sponsor or 'brak, wymyśl nieistniejącą, absurdalną firmę'}\n\n"
+            "LOG CZATU Z OSTATNIEJ DOBY:\n" + ("\n".join(lines)[-_RADIO_LOG_CHARS:] or "(cisza, nikt nic nie napisał)")
+        )
+
+    async def run_radio(self, guild: discord.Guild, channel: Any, author: Any, say: Say) -> None:
+        """Audycja: tekst na czat, a na kanale glosowym takze na glos."""
+        cooldown = int(self._radio_next.get(guild.id, 0.0) - time.monotonic())
+        if guild.id in self._radio_on or cooldown > 0:
+            await say("już jestem na antenie" if guild.id in self._radio_on else f"antena stygnie, za {cooldown}s")
+            return
+
+        self._radio_on.add(guild.id)
+        voices: asyncio.Task | None = None
+        try:
+            session = self.voice_sessions.get(guild.id)
+            place = getattr(getattr(author, "voice", None), "channel", None)
+            allowed = self.config.voice_enabled and (
+                not self.config.voice_admin_only or author.id == self.config.admin_user_id
+            )
+            if session is None and place is not None and allowed:
+                session = await self._join_voice(guild, place, channel.id)
+            await say("📻 za chwilę wchodzimy na antenę" + ("" if session else ", ale tylko na piśmie, bo nikt nie siedzi ze mną na głosowym"))
+
+            if session is not None:
+                voices = asyncio.create_task(self.tts.load_extra(EXTRA_VOICES))
+            prompt = await self._radio_prompt(guild.id, channel)
+            segments = parse_script(await self.llm.write_script(RADIO_PERSONA, prompt, _RADIO_MAX_TOKENS))
+            if not segments:
+                await say("redaktor zapił i nie oddał tekstu, spróbuj jeszcze raz")
+                return
+            if channel.permissions_for(guild.me).embed_links:
+                await channel.send(embeds=[radio_embed(segments)])
+            else:
+                text = "\n\n".join(f"**{segment.title}**\n{segment.text}" for segment in segments)
+                for chunk in split_message(discord.utils.escape_mentions(text)):
+                    await channel.send(chunk)
+            self._radio_next[guild.id] = time.monotonic() + _RADIO_COOLDOWN
+
+            if session is not None and voices is not None:
+                await voices
+                fd, jingle = tempfile.mkstemp(suffix=".wav")
+                os.close(fd)
+                await asyncio.to_thread(write_jingle, jingle)
+                await session.broadcast(segments, jingle)
+                self._radio_next[guild.id] = time.monotonic() + _RADIO_COOLDOWN
+        except (APIError, TimeoutError):
+            log.warning("radio: zaden model nie odpowiedzial", exc_info=True)
+            await say(_BUSY_REPLY)
+        except Exception as exc:
+            log.exception("radio: audycja nieudana")
+            await say(f"awaria nadajnika ({type(exc).__name__})")
+        finally:
+            if voices is not None:
+                await voices
+            self._radio_on.discard(guild.id)
+            if not self._radio_on:
+                self.tts.drop_extra()
+
+    # --- nawiedzenia ---------------------------------------------------------
+
+    @tasks.loop(seconds=60)
+    async def haunt_watchdog(self) -> None:
+        if 5 <= _now_local().hour < 23:
+            return
+        for guild in self.guilds:
+            if random.random() >= _HAUNT_CHANCE:
+                continue
+            try:
+                last = await self._last_haunt(guild.id)
+                if last is None or _now() - last["at"] >= timedelta(days=self.config.haunt_min_days):
+                    log.info("nawiedzenie: gildia=%s: %s", guild.id, await self._haunt(guild, min_people=2) or "udane")
+            except Exception:
+                log.exception("nawiedzenie nieudane (gildia=%s)", guild.id)
+
+    @haunt_watchdog.before_loop
+    async def _before_haunt_watchdog(self) -> None:
+        await self.wait_until_ready()
+
+    async def _last_haunt(self, guild_id: int) -> dict[str, Any] | None:
+        saved = await self.memory.get_setting(f"haunt:{guild_id}")
+        if not saved:
+            return None
+        data = json.loads(saved)
+        return {**data, "at": datetime.fromisoformat(data["at"])}
+
+    async def _haunt_note(self, guild_id: int, text: str) -> list[str]:
+        """Po nawiedzeniu bot przez dwie doby wie, co zrobil, i sie wypiera."""
+        if not _HAUNT_TALK_RE.search(fold(text)):
+            return []
+        last = await self._last_haunt(guild_id)
+        if last is None or _now() - last["at"] > timedelta(days=2):
+            return []
+        return [
+            f"NAWIEDZENIE: {last['at'].astimezone(_get_local_tz()):%d.%m o %H:%M} wszedłeś na kanał głosowy, powiedziałeś do "
+            f"{last['name']}: \"{last['text']}\" i zniknąłeś. Jeśli ktoś o to pyta, wypieraj się w żywe oczy i zwalaj na "
+            "zwidy, to jedyny wyjątek od zasady, że na pytania odpowiadasz prawdę. Jeśli nikt o to nie pyta, milcz o tym."
+        ]
+
+    async def _people_listening(self, guild: discord.Guild, channel: Any) -> list[Any]:
+        """Ludzie na kanale, ktorzy cos slysza."""
+        people = []
+        for user_id, state in list(channel.voice_states.items()):
+            if state.deaf or state.self_deaf or user_id == self.user.id:
+                continue
+            try:
+                member = guild.get_member(user_id) or await guild.fetch_member(user_id)
+            except discord.HTTPException:
+                continue
+            if not member.bot:
+                people.append(member)
+        return people
+
+    async def _haunt(self, guild: discord.Guild, *, min_people: int) -> str:
+        """Nawiedza losowy kanal. Zwraca powod, gdy sie nie da."""
+        if guild.id in self.voice_sessions:
+            return "juz siedze na kanale glosowym"
+        crowded = []
+        for channel in guild.voice_channels:
+            rights = channel.permissions_for(guild.me)
+            if channel == guild.afk_channel or not (rights.view_channel and rights.connect and rights.speak):
+                continue
+            people = await self._people_listening(guild, channel)
+            if len(people) >= min_people:
+                crowded.append((channel, people))
+        if not crowded:
+            return "nie ma kogo nawiedzic"
+
+        channel, people = random.choice(crowded)
+        victim = random.choice(people)
+        entries = await self.memory.user_lore(guild.id, [str(victim.id)], limit=15)
+        facts = [entry.text for entry in random.sample(entries, min(2, len(entries)))]
+        text = await self.llm.generate_reply(
+            model=self.llm.chat_model,
+            system_prompt=HAUNT_PERSONA,
+            user_prompt=f"OSOBA: {victim.display_name}\nFAKT: {' / '.join(facts) or 'brak'}\nJest {_now_local():%H:%M}.",
+            temperature=1.0,
+            max_tokens=100,
+        )
+        text = drop_raw_mentions(text)
+        # glos powstaje przed wejsciem, zeby duch nie stal i nie czekal
+        await self.tts.warm_up()
+        path = await self.tts.synthesize(speech_text(text)) if speech_text(text) else None
+        if path is None:
+            return "duch stracil glos"
+        if guild.id in self.voice_sessions:
+            Path(path).unlink(missing_ok=True)
+            return "juz siedze na kanale glosowym"
+
+        session = VoiceSession(self, guild, 0)
+        self.voice_sessions[guild.id] = session
+        try:
+            await session.haunt(channel, path, HAUNT_EFFECT)
+        finally:
+            if self.voice_sessions.get(guild.id) is session:
+                del self.voice_sessions[guild.id]
+        saved = {"at": _now().isoformat(), "name": victim.display_name, "text": text}
+        await self.memory.set_setting(f"haunt:{guild.id}", json.dumps(saved, ensure_ascii=False))
+        return ""
 
     async def _random_interruption(self, message: discord.Message) -> None:
         if message.guild is None or message.guild.me is None:

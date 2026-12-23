@@ -123,6 +123,8 @@ class MemoryStore:
         await self._connection.execute("PRAGMA synchronous=NORMAL")
         await self._connection.execute("PRAGMA temp_store=MEMORY")
         await self._migrate()
+        await self._connection.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        await self._connection.commit()
 
     async def close(self) -> None:
         if self._connection is not None:
@@ -554,6 +556,15 @@ class MemoryStore:
             await self._db.execute(
                 "INSERT OR REPLACE INTO learned_channels VALUES (?, ?)", (channel_id, message_id)
             )
+            await self._db.commit()
+
+    async def get_setting(self, key: str) -> str:
+        row = await self._fetchone("SELECT value FROM settings WHERE key = ?", (key,))
+        return str(row[0]) if row is not None else ""
+
+    async def set_setting(self, key: str, value: str) -> None:
+        async with self._lock:
+            await self._db.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)", (key, value))
             await self._db.commit()
 
     # --- teksty z gwiazdkami -------------------------------------------------

@@ -10,7 +10,7 @@ import tempfile
 import time
 import wave
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Iterable
 
 import edge_tts
 import requests
@@ -98,7 +98,10 @@ class TextToSpeech:
         self.mode = "edge" if config.voice_tts == "edge" else "local"
         self.edge_voice = config.voice_tts_voice
         self.rate = config.voice_tts_rate
-        self.local = LocalVoice(config.voice_tts_local_voice, config.voice_tts_model_dir, config.voice_tts_rate)
+        self.model_dir = config.voice_tts_model_dir
+        self.local = LocalVoice(config.voice_tts_local_voice, self.model_dir, self.rate)
+        # dodatkowe glosy do radia, w pamieci tylko na czas audycji
+        self._extra: dict[str, LocalVoice] = {}
 
     async def warm_up(self) -> None:
         """Wczytuje lokalny glos zawczasu, zeby pierwsza odpowiedz nie czekala na pobieranie."""
@@ -109,14 +112,28 @@ class TextToSpeech:
         except Exception:
             log.exception("tts: nie udalo sie wczytac lokalnego glosu %s, zostaje edge-tts", self.local.name)
 
+    async def load_extra(self, names: Iterable[str]) -> None:
+        for name in names:
+            voice = LocalVoice(name, self.model_dir, self.rate)
+            try:
+                await voice.load()
+            except Exception:
+                log.warning("tts: nie ma glosu %s, przeczyta go zwykly", name, exc_info=True)
+            else:
+                self._extra[name] = voice
+
+    def drop_extra(self) -> None:
+        self._extra.clear()
+
     async def _edge(self, text: str, path: str) -> None:
         await edge_tts.Communicate(text, voice=self.edge_voice, rate=self.rate).save(path)
 
-    async def synthesize(self, text: str) -> str | None:
+    async def synthesize(self, text: str, voice: str | None = None) -> str | None:
         """Sciezka do pliku z mowa (usuwa go wywolujacy) albo None, gdy oba silniki zawiodly."""
-        engines = [("local", self.local.save, _LOCAL_TIMEOUT), ("edge", self._edge, _EDGE_TIMEOUT)]
+        extra = self._extra.get(voice or "")
+        engines = [("local", (extra or self.local).save, _LOCAL_TIMEOUT), ("edge", self._edge, _EDGE_TIMEOUT)]
         # dopoki lokalny glos sie pobiera, mowi ten z internetu
-        if self.mode == "edge" or not self.local.ready:
+        if extra is None and (self.mode == "edge" or not self.local.ready):
             engines.reverse()
 
         for name, save, limit in engines:

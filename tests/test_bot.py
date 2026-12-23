@@ -815,15 +815,15 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([idea[2] for idea in await memory.get_ideas(GUILD)], ["Ruletka"])
 
     async def test_ideas_are_invented_once_a_day(self) -> None:
-        noon = datetime(2026, 12, 27, 12, 30, tzinfo=timezone.utc)
+        night = datetime(2026, 12, 27, 4, 10, tzinfo=timezone.utc)
         invent = mock.AsyncMock(side_effect=[RuntimeError("modele leza"), {1}, {2}])
         run = self.bot.ideas_watchdog.coro
         with mock.patch.object(CipekBot, "guilds", new=[SimpleNamespace(id=GUILD)]), \
                 mock.patch.object(self.bot, "_invent_modules", invent), \
                 mock.patch("cipereusz_premium.bot._now_local") as now:
             for moment, expected in (
-                (noon.replace(hour=9), 0), (noon, 1), (noon.replace(hour=13), 2), (noon.replace(hour=14), 2),
-                (noon + timedelta(days=1), 3),
+                (night.replace(hour=3), 0), (night, 1), (night.replace(hour=12), 1), (night.replace(hour=5), 2),
+                (night.replace(hour=6), 2), (night + timedelta(days=1), 3),
             ):
                 now.return_value = moment
                 await run(self.bot)

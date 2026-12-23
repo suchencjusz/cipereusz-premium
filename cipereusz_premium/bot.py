@@ -1505,11 +1505,11 @@ class CipekBot(bridge.Bot):
 
     # --- pomysly na moduly ---------------------------------------------------
 
-    @tasks.loop(hours=1)
+    @tasks.loop(minutes=15)
     async def ideas_watchdog(self) -> None:
-        """Raz dziennie po poludniu; gdy modele leza, probuje za godzine."""
+        """Raz na dobe o 4 w nocy; gdy modele leza, probuje co kwadrans do 8."""
         today = f"{_now_local():%Y-%m-%d}"
-        if _now_local().hour < 12:
+        if not 4 <= _now_local().hour < 8:
             return
         for guild in self.guilds:
             try:

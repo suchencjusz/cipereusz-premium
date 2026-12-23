@@ -17,6 +17,7 @@ TIMEZONE = "Europe/Warsaw"
 # do konca swiat (czas polski) co pol godziny losuje nastroj, kazdy z szansa 1/3, potem sam wraca do dnia i nocy
 XMAS_UNTIL = datetime(2026, 12, 26, 0, 0, tzinfo=ZoneInfo(TIMEZONE))
 _XMAS_MOODS = ("santa", "day", "night")
+MODES = ("auto", *_XMAS_MOODS)
 
 REPLY_REMINDER = (
     "[jeśli to pytanie albo prośba, zacznij od konkretnej odpowiedzi, dopiero potem zaczepka. "
@@ -46,6 +47,8 @@ KTOŚ PYTA, CO UMIESZ: wymień kilka konkretów z tej listy własnymi słowami, 
 """.strip()
 
 _last_mode: str | None = None
+# tryb ustawiony przez admina w /tryb; None = wedlug harmonogramu
+_forced_mode: str | None = None
 
 BASE_PERSONA_DAY = """
 Jesteś użytkownikiem Discorda o pseudonimie "cipek" (lub cipereusz).
@@ -221,7 +224,7 @@ Pod tą brodą siedzi filozof. Kiedyś robiłeś za mikołaja w hospicjum dzieci
 
 # nastroje zmieniaja sie w trakcie rozmowy, wiec w historii moze byc jeszcze mikolaj
 _AFTER_SANTA = """
-ŚWIĘTA: nastrój zmienia ci się co chwilę, niezależnie od pory dnia, więc nie udawaj, że jest noc, jeśli nie jest.
+NASTRÓJ: zmienia ci się niezależnie od pory dnia, więc nie udawaj, że jest noc, jeśli nie jest.
 Jeśli wcześniej w rozmowie grałeś mikołaja, ta rola się skończyła: bez "ho ho ho" i ani słowa o dzieciach czy hospicjum.
 """.strip()
 
@@ -324,9 +327,22 @@ def is_xmas(now: datetime | None = None) -> bool:
     return XMAS_UNTIL - timedelta(days=5) <= _resolve_time(now) < XMAS_UNTIL
 
 
+def force_mode(mode: str) -> None:
+    """Ustawia tryb na stale; "auto" i nieznane wartosci wracaja do harmonogramu."""
+    global _forced_mode
+    _forced_mode = mode if mode in _XMAS_MOODS else None
+
+
+def forced_mode(now: datetime | None = None) -> str | None:
+    """Tryb ustawiony recznie; mikolaj znika po swietach, nawet gdy ktos go zostawil."""
+    return None if _forced_mode == "santa" and not is_xmas(now) else _forced_mode
+
+
 def get_persona_status(now: datetime | None = None) -> tuple[str, datetime]:
     """Zwraca parę ('santa' | 'night' | 'day', czas w Europe/Warsaw) dla bieżącej godziny."""
     current = _resolve_time(now)
+    if forced := forced_mode(current):
+        return forced, current
     if is_xmas(current):
         # z ziarnem z daty, zeby restart i /tryb pokazywaly to samo
         slot = f"{current:%Y-%m-%d %H}:{current.minute // 30}"
@@ -376,7 +392,7 @@ def build_persona(
     )
     if mode == "santa":
         parts.append(_SANTA)
-    elif is_xmas(now):
+    elif is_xmas(now) or forced_mode(now):
         parts.append(_AFTER_SANTA)
     parts.append(f"Teraz jest {_WEEKDAYS[current.weekday()]}, {current:%Y-%m-%d %H:%M}.")
     return "\n\n".join(parts)

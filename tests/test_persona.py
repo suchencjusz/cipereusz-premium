@@ -8,6 +8,7 @@ from cipereusz_premium.persona import (
     NIGHT_PERSONA,
     TIMEZONE,
     build_persona,
+    force_mode,
     get_active_persona,
     get_persona_status,
 )
@@ -78,6 +79,21 @@ class TestBuildPersona(unittest.TestCase):
         self.assertIn("niepełnoletnich", build_persona("siema", now=self.night))
         self.assertIn("ktoś ma dość", build_persona("przestań już", now=self.night))
 
+    def test_admin_can_force_a_mode(self) -> None:
+        self.addCleanup(force_mode, "auto")
+        tz = ZoneInfo(TIMEZONE)
+        noon, after = datetime(2026, 12, 24, 12, 0, tzinfo=tz), datetime(2026, 12, 26, 12, 0, tzinfo=tz)
+        for mode in ("santa", "day", "night"):
+            force_mode(mode)
+            self.assertEqual(get_persona_status(noon)[0], mode)
+        # nocny w srodku dnia nie udaje nocy
+        self.assertEqual(get_persona_status(after)[0], "night")
+        self.assertIn("nie udawaj, że jest noc", build_persona("siema", now=after))
+        # zostawiony mikolaj i tak znika po swietach
+        force_mode("santa")
+        self.assertEqual(get_persona_status(after)[0], "day")
+        self.assertNotIn("mikołajem", build_persona("siema", now=after).lower())
+
     def test_moods_are_drawn_until_the_end_of_christmas(self) -> None:
         tz = ZoneInfo(TIMEZONE)
         slots = [datetime(2026, 12, 23, 0, 5, tzinfo=tz) + timedelta(minutes=30 * i) for i in range(144)]
@@ -96,7 +112,7 @@ class TestBuildPersona(unittest.TestCase):
 
         for moment, mode in ((datetime(2026, 12, 26, 0, 0, tzinfo=tz), "night"), (datetime(2026, 12, 26, 12, 0, tzinfo=tz), "day")):
             self.assertEqual(get_persona_status(moment)[0], mode)
-            self.assertNotIn("ŚWIĘTA", build_persona("siema", now=moment))
+            self.assertNotIn("NASTRÓJ:", build_persona("siema", now=moment))
 
     def test_starred_replies_come_first(self) -> None:
         prompt = build_persona("siema", hits=[("pytanie", "hit z gwiazdką")], now=self.day)

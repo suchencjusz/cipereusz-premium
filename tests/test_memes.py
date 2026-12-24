@@ -8,7 +8,7 @@ try:
 
     from cipereusz_premium.gallery import Gallery
     from cipereusz_premium.memes import (
-        ANIMATIONS, FONTS, MEME_MAX_BYTES, check_image, clean_meme_text, parse_meme_line, render_meme, thumbnail,
+        ANIMATIONS, EFFECTS, FONTS, MEME_MAX_BYTES, check_image, clean_meme_text, parse_meme_line, render_meme, thumbnail,
     )
     from cipereusz_premium.memory import MemoryStore
 except ImportError as exc:
@@ -77,10 +77,28 @@ class TestRender(unittest.TestCase):
         self.assertEqual(clean_meme_text("„no *kurde* 😂\u200b @all”"), "no kurde @all")
 
     def test_parse_line(self) -> None:
-        self.assertEqual(parse_meme_line("lobster | zoom | elegancko"), ("lobster", "zoom", "elegancko"))
-        self.assertEqual(parse_meme_line("sam tekst"), ("anton", "brak", "sam tekst"))
-        self.assertEqual(parse_meme_line("arial | brak | a | b"), ("anton", "brak", "a b"))
-        self.assertEqual(parse_meme_line("comic | tekst"), ("comic", "brak", "tekst"))
+        self.assertEqual(parse_meme_line("lobster | zoom | elegancko"), ("lobster", "zoom", "brak", "elegancko"))
+        self.assertEqual(parse_meme_line("sam tekst"), ("anton", "brak", "brak", "sam tekst"))
+        self.assertEqual(parse_meme_line("arial | brak | a | b"), ("anton", "brak", "brak", "a b"))
+        self.assertEqual(parse_meme_line("comic | tekst"), ("comic", "brak", "brak", "tekst"))
+        self.assertEqual(parse_meme_line("comic | brak | smazony | tekst"), ("comic", "brak", "smazony", "tekst"))
+
+    def test_effects_change_the_picture_and_need_no_text(self) -> None:
+        source = picture("teal", (300, 200))
+        plain = Image.open(io.BytesIO(source)).convert("RGB").getpixel((150, 100))
+        for effect in EFFECTS:
+            if effect == "brak":
+                continue
+            with self.subTest(effect=effect):
+                data, name = render_meme(source, "", effect=effect)
+                fried = Image.open(io.BytesIO(data))
+                self.assertEqual((name, fried.size), ("mem.jpg", (800, 533)))
+                self.assertNotEqual(fried.resize((1, 1)).getpixel((0, 0)), plain)
+                self.assertEqual(render_meme(gif(), "x", effect=effect)[1], "mem.gif")
+                for size in ((2000, 20), (20, 2000), (1, 1)):
+                    render_meme(picture(size=size), "", effect=effect)
+        with self.assertRaises(ValueError):
+            render_meme(source, "", effect="zmyslony")
 
     def test_thumbnail_is_small_jpeg(self) -> None:
         self.assertEqual(check_image(thumbnail(gif())), ("jpg", False))

@@ -48,7 +48,7 @@ from .ideas import IDEAS_PROMPT, MAX_TOKENS as _IDEAS_MAX_TOKENS, MAX_WAITING, M
 from .llm import GroqService, NoModelError
 from .night import NightModel
 from .logging_setup import setup_logging
-from .memes import ANIMATIONS, DEFAULT_FONT, FONTS, parse_meme_line, render_meme, thumbnail
+from .memes import ANIMATIONS, DEFAULT_FONT, EFFECTS, FONTS, parse_meme_line, render_meme, thumbnail
 from .memory import LoreEntry, MemoryStore, MessageRecord
 from .radio import (
     EXTRA_VOICES,
@@ -153,13 +153,26 @@ _MEME_REQUEST_RE = re.compile(
     rf"|{_MAKE}.{{0,40}}\b(?:obraz|zdjec|fotk|grafik|gif|animacj)"
     r"|\b(?:za)?animuj\b"
 )
-_NO_MEME_RE = re.compile(r"\bnie\s+(?:chc|rob|zrob|wysyl|wrzuc|dawaj|przerab)")
+_NO_MEME_RE = re.compile(r"\bnie\s+(?:chc|rob|zrob|wysyl|wrzuc|dawaj|przerab|\w*smaz|przepal|przester)")
+# prosba o sam efekt na obrazku, np. "przysmaz to", "daj saturacje"
+_EFFECT_REQUEST_RE = re.compile(
+    r"\b(?:(?:przy|u|pod|prze)?smaz|przepal|przesteruj|przesaturuj|zglitchuj)(?:cie|ze)?\s+(?:mi\s+)?"
+    r"(?:to|go|ja|ten|tego|te|ta|jeszcze|mocniej|bardziej|obraz\w*|zdjec\w*|fot\w*|mem\w*|gif\w*)\b"
+    r"|\bdeep ?fr(?:y|ie)|\b(?:przy|u|pod|prze)?smazon\w*\s+(?:mem|obraz|zdjec|fot)"
+    rf"|(?:{_MAKE}|\b(?:daj|dawaj|dodaj|dorzuc|wal|podkrec)\b).{{0,40}}\b(?:saturacj|przester|glitch)"
+)
+_EFFECT_WORDS = (
+    ("spalony", re.compile(r"\b(?:przepal|spalon|nuklear)")),
+    ("przester", re.compile(r"\b(?:przester|z?glitch)")),
+    ("smazony", re.compile(r"smaz|satur|\bdeep ?fr")),
+)
 # przy tych slowach model dostaje narzedzie, ale sam decyduje, czy go uzyc
 _MEME_TOPIC_RE = re.compile(r"\b(?:mem(?!or|bran)|obraz(?:ek|k)|zdjec|fotk|gif)")
 # po nieudanym opisie obrazka tyle sekund przerwy, zeby nie palic limitu na zapchany model
 _DESCRIBE_BREAK = 600
 _ARCHIVE_MAX_BYTES = 25 * 1024 * 1024
 _FONT_LIST = ", ".join(f"{name} ({mood})" for name, (_file, mood) in FONTS.items())
+_EFFECT_LIST = ", ".join(f"{name} ({look})" for name, look in EFFECTS.items())
 
 
 _RADIO_MAX_TOKENS = 1100
@@ -198,6 +211,11 @@ def _rule_id(rule: words.Rule) -> str:
     return "|".join(rule.key)
 
 
+def _wanted_effect(folded: str) -> str:
+    """Efekt, o ktory ktos prosi w wiadomosci po fold(); "brak", gdy o zaden."""
+    return next((name for name, pattern in _EFFECT_WORDS if pattern.search(folded)), "brak")
+
+
 def _duration(seconds: float) -> str:
     minutes = int(seconds // 60)
     hours, minutes = divmod(minutes, 60)
@@ -222,6 +240,8 @@ class ToolContext:
     pictures: dict[int, Picture] = field(default_factory=dict)
     chat_image: bytes | None = None
     chat_image_note: str = "obrazek z tej rozmowy"
+    # efekt z prosby, gdy model sam zadnego nie poda
+    effect: str = "brak"
     meme: tuple[bytes, str] | None = None
     meme_picture_id: int = 0
 
@@ -1021,7 +1041,8 @@ class CipekBot(bridge.Bot):
             name="make_meme",
             description=(
                 "robi mema: twoj tekst na bialym pasku nad wybranym obrazkiem i wysyla go. "
-                "dobierz font do nastroju, a jak chcesz, to animuj"
+                "dobierz font do nastroju, a jak chcesz, to animuj albo przysmaz efektem. "
+                "z efektem tekst moze byc pusty, wtedy idzie sam przerobiony obrazek"
             ),
             # decyduje _compose, bo potrzebna jest lista obrazkow
             trigger=r"(?!)",
@@ -1032,6 +1053,7 @@ class CipekBot(bridge.Bot):
                     "text": {"type": "string", "description": "tekst na gore, najwyzej 12 slow, bez emoji"},
                     "font": {"type": "string", "enum": list(FONTS), "description": _FONT_LIST},
                     "animation": {"type": "string", "enum": list(ANIMATIONS)},
+                    "effect": {"type": "string", "enum": list(EFFECTS), "description": _EFFECT_LIST},
                 },
                 "required": ["image_id", "text"],
                 "additionalProperties": False,
@@ -1047,7 +1069,7 @@ class CipekBot(bridge.Bot):
                 image_id = 0
             made = await self._render_into(
                 context, image_id, str(args.get("text", "")),
-                str(args.get("font", DEFAULT_FONT)), str(args.get("animation", "brak")),
+                str(args.get("font", DEFAULT_FONT)), str(args.get("animation", "brak")), str(args.get("effect", "brak")),
             )
             if not made:
                 return "nie wyszlo, sprawdz numer obrazka i tekst"
@@ -1444,7 +1466,12 @@ class CipekBot(bridge.Bot):
 
         context = ToolContext(guild_id=guild_id, channel_id=channel.id, target_user_id=target_id)
         folded = fold(message_text)
-        meme_asked = bool(_MEME_REQUEST_RE.search(folded)) and not _NO_MEME_RE.search(folded)
+        refused = bool(_NO_MEME_RE.search(folded))
+        effect_asked = bool(_EFFECT_REQUEST_RE.search(folded)) and not refused
+        text_asked = bool(_MEME_REQUEST_RE.search(folded)) and not refused
+        meme_asked = text_asked or effect_asked
+        if effect_asked:
+            context.effect = _wanted_effect(folded)
         blocked = self._meme_blocked(channel)
         if meme_asked and blocked:
             # bez modelu, bo ten potrafi napisac "masz", choc nic nie wyslal
@@ -1512,7 +1539,11 @@ class CipekBot(bridge.Bot):
         ):
             # model zamiast uzyc narzedzia sam napisal tekst, wiec to on trafia na mema
             image_id = 0 if context.chat_image is not None else next(iter(context.pictures))
-            if await self._render_into(context, image_id, text, DEFAULT_FONT, "zoom" if "anim" in folded else "brak"):
+            animation = "zoom" if "anim" in folded else "brak"
+            if effect_asked and not text_asked:
+                # prosba o sam efekt: obrazek bez paska, a tekst modelu zostaje komentarzem
+                await self._render_into(context, image_id, "", DEFAULT_FONT, animation)
+            elif await self._render_into(context, image_id, text, DEFAULT_FONT, animation):
                 text = ""
         if context.meme_picture_id:
             await self.gallery.mark_used(context.meme_picture_id)
@@ -1559,7 +1590,8 @@ class CipekBot(bridge.Bot):
                 if quoted:
                     prompt = f"[odpowiedź na {author}: \"{quoted}\"]\n{prompt}"
                     topic = f"{content} {quoted}"
-                if image_bytes is None and not is_own:
+                # wlasny obrazek tylko do przerobki, np. "przysmaz to" pod memem bota
+                if image_bytes is None and (not is_own or _EFFECT_REQUEST_RE.search(fold(content))):
                     image_bytes = await self._first_image_bytes(referenced)
 
             try:
@@ -2687,19 +2719,24 @@ class CipekBot(bridge.Bot):
         lines += [f"- {picture.id}: {truncate_words(picture.about, 220)}" for picture in context.pictures.values()]
         return "\n".join(lines)
 
-    async def _render_into(self, context: ToolContext, image_id: int, text: str, font: str, animation: str) -> bool:
+    async def _render_into(
+        self, context: ToolContext, image_id: int, text: str, font: str, animation: str, effect: str = "brak"
+    ) -> bool:
         """Sklada mema i odklada go w kontekscie odpowiedzi."""
+        effect = effect if effect in EFFECTS and effect != "brak" else context.effect
         picture = context.pictures.get(image_id)
         if picture is None and (image_id != 0 or context.chat_image is None):
             return False
         try:
             data = context.chat_image if picture is None else await asyncio.to_thread(picture.path.read_bytes)
-            context.meme = await asyncio.to_thread(render_meme, data, text, font, animation)
+            context.meme = await asyncio.to_thread(render_meme, data, text, font, animation, effect)
         except Exception:
             log.warning("memy: nie udalo sie zlozyc mema", exc_info=True)
             return False
         context.meme_picture_id = picture.id if picture is not None else 0
-        log.info("memy: zlozony %s, %d KB, obrazek=%d", context.meme[1], len(context.meme[0]) // 1024, image_id)
+        log.info(
+            "memy: zlozony %s, %d KB, obrazek=%d efekt=%s", context.meme[1], len(context.meme[0]) // 1024, image_id, effect
+        )
         return True
 
     async def _send_random_meme(self, channel: Any, guild_id: int, user_id: int, name: str) -> bool:
@@ -2725,16 +2762,17 @@ class CipekBot(bridge.Bot):
             prompt=(
                 f"[robisz mema i zaczepiasz nim {name}. obrazek: {picture.about}. "
                 "wymyśl śmieszny tekst nad obrazek, najwyżej 12 słów, pasujący do tego, co na nim widać. "
-                "odpowiedz jedną linią w postaci: font | animacja | tekst. "
-                f"fonty: {_FONT_LIST}. animacje: {', '.join(ANIMATIONS)}]"
+                "odpowiedz jedną linią w postaci: font | animacja | efekt | tekst. "
+                f"fonty: {_FONT_LIST}. animacje: {', '.join(ANIMATIONS)}. "
+                f"efekty: {_EFFECT_LIST}; zwykle brak, mocniejszy tylko do absurdalnego żartu]"
             ),
             image_bytes=seen,
             temperature=0.95,
             max_tokens=_PROACTIVE_MAX_TOKENS,
         )
-        font, animation, text = parse_meme_line(draft.text)
+        font, animation, effect, text = parse_meme_line(draft.text)
         context = ToolContext(guild_id, channel.id, user_id, pictures={picture.id: picture})
-        if not await self._render_into(context, picture.id, text, font, animation):
+        if not await self._render_into(context, picture.id, text, font, animation, effect):
             return False
         meme = Draft(text="", ping_user_id=user_id, meme=context.meme)
         await channel.send(meme.content, **meme.files)

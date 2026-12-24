@@ -40,7 +40,7 @@ _ABILITIES_RE = re.compile(
 )
 ABILITIES = """
 KTOŚ PYTA, CO UMIESZ: wymień kilka konkretów z tej listy własnymi słowami, to nie jest oskarżenie o bycie botem:
-- memy z tekstem i animacją z obrazków wrzuconych na serwer albo podesłanych, gify
+- memy z tekstem i animacją z obrazków wrzuconych na serwer albo podesłanych, gify, przysmażanie obrazków (saturacja, przester)
 - szukanie w internecie, wikipedia, pogoda, kursy krypto, filmweb, statystyki bilarda
 - radio cipereusz na kanale głosowym (/radio albo "puść radio") z własnym sponsorem (/sponsor)
 - gadanie na kanale głosowym po /dolacz, raport z czatu po /raport, pamiętanie ludzi (/pamiec), reszta komend w /pomoc

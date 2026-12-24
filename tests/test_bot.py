@@ -16,7 +16,7 @@ try:
     from groq import RateLimitError
     from PIL import Image
 
-    from cipereusz_premium.bot import _MEME_REQUEST_RE, _NO_MEME_RE, CipekBot
+    from cipereusz_premium.bot import _EFFECT_REQUEST_RE, _MEME_REQUEST_RE, _NO_MEME_RE, CipekBot, _wanted_effect
     from cipereusz_premium.config import load_config
     from cipereusz_premium.llm import OPENROUTER_URL, _must_reason
     from cipereusz_premium.persona import force_mode, forced_mode
@@ -1019,6 +1019,36 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(text=text):
                     asked = bool(_MEME_REQUEST_RE.search(fold(text))) and not _NO_MEME_RE.search(fold(text))
                     self.assertEqual(asked, expected)
+
+    def test_effect_requests_are_recognized(self) -> None:
+        cases = {
+            "smazony": ("przysmaż to", "usmaż to zdjęcie", "daj więcej saturacji", "zrób z tego deep fried", "zrób smażonego mema"),
+            "spalony": ("przepal ten obrazek", "przepal to"),
+            "przester": ("daj przester", "zrób mema z przesterem", "dodaj glitcha"),
+            "": ("nie smaż tego", "usmaż jajka", "smażony kebab jest dobry", "gitara z przesterem", "zrób mema o smażeniu"),
+        }
+        for expected, texts in cases.items():
+            for text in texts:
+                with self.subTest(text=text):
+                    folded = fold(text)
+                    asked = bool(_EFFECT_REQUEST_RE.search(folded)) and not _NO_MEME_RE.search(folded)
+                    self.assertEqual(_wanted_effect(folded) if asked else "", expected)
+
+    async def test_effect_request_fries_picture_also_from_own_message(self) -> None:
+        await self._open_gallery()
+        channel = FakeChannel(5)
+        own = self._picture_message(1, BOT, "mój mem", channel)
+        self.bot._referenced_message = mock.AsyncMock(return_value=own)
+        # model nie uzyl narzedzia: obrazek i tak jest przysmazony, a jego tekst zostaje komentarzem
+        self.answers = ["chrupiące"]
+        with mock.patch("cipereusz_premium.bot.render_meme", return_value=(b"x", "mem.jpg")) as render:
+            await self.bot.on_message(make_message(2, ZENOBI, "przysmaż to", channel, mentions=[BOT]))
+            self.assertEqual(render.call_args.args[1:], ("", "anton", "brak", "smazony"))
+            self.assertEqual((channel.sent, channel.files[0].filename), (["chrupiące"], "mem.jpg"))
+
+            self.answers = [("make_meme", '{"image_id":0,"text":"","effect":"spalony"}'), "masz"]
+            await self.bot.on_message(make_message(3, ZENOBI, "przysmaż to jeszcze mocniej", channel, mentions=[BOT]))
+            self.assertEqual(render.call_args.args[-1], "spalony")
 
     async def test_describing_takes_a_break_after_failure(self) -> None:
         await self._open_gallery()

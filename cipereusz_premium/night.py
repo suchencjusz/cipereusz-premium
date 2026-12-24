@@ -44,12 +44,13 @@ def in_hours(hours: tuple[int, int], hour: int) -> bool:
     return start <= hour < end if start < end else hour >= start or hour < end
 
 
-def without_thinking(model: str, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """qwen3 domyslnie mysli przed odpowiedzia, co na procesorze zjada minute; /no_think to wylacza."""
-    if "qwen3" not in model.lower() or not messages:
-        return messages
-    *rest, last = messages
-    return [*rest, {**last, "content": f"{last['content']}\n/no_think"}]
+# modele, ktore domyslnie mysla przed odpowiedzia, co na procesorze zjada minute
+_THINKERS = ("qwen3", "deepseek-r1", "gpt-oss", "magistral")
+
+
+def no_thinking(model: str) -> dict[str, Any]:
+    """Ollama wylacza myslenie przez reasoning_effort (sam dopisek /no_think ignoruje)."""
+    return {"reasoning_effort": "none"} if any(name in model.lower() for name in _THINKERS) else {}
 
 
 def magic_packet(mac: str) -> bytes:
@@ -137,8 +138,8 @@ class NightModel:
             try:
                 async with asyncio.timeout(TIMEOUT):
                     response = await self.client.chat.completions.create(
-                        model=self.model, messages=without_thinking(self.model, messages),
-                        max_tokens=max_tokens, temperature=temperature,
+                        model=self.model, messages=messages, max_tokens=max_tokens, temperature=temperature,
+                        **no_thinking(self.model),
                     )
                 text = strip_think(response.choices[0].message.content or "").strip()
                 if not text:

@@ -18,7 +18,7 @@ import openai
 from dotenv import load_dotenv
 
 from .bot import _DEFINE_PROMPT, _JUDGE_PROMPT, _NIGHT_TEST
-from .night import without_thinking
+from .night import no_thinking
 from .ideas import IDEAS_PROMPT, MAX_TOKENS as IDEAS_MAX_TOKENS, build_request
 from .text import strip_think
 
@@ -61,12 +61,17 @@ async def run(client: openai.AsyncOpenAI, model: str, name: str, system: str, us
     chunks = 0
     usage = None
     stream = await client.chat.completions.create(
-        model=model, messages=without_thinking(model, messages), max_tokens=max_tokens, temperature=0.7,
+        model=model, messages=messages, max_tokens=max_tokens, temperature=0.7, **no_thinking(model),
         stream=True, stream_options={"include_usage": True},
     )
+    thought = 0
     async for chunk in stream:
         if chunk.usage is not None:
             usage = chunk.usage
+        delta = chunk.choices[0].delta if chunk.choices else None
+        extra = (getattr(delta, "model_extra", None) or {}) if delta is not None else {}
+        if extra.get("reasoning") or extra.get("reasoning_content"):
+            thought += 1
         if chunk.choices and chunk.choices[0].delta.content:
             if first is None:
                 first = time.monotonic()
@@ -84,6 +89,8 @@ async def run(client: openai.AsyncOpenAI, model: str, name: str, system: str, us
         + (f" | pisanie {written} tokenów, {written / writing:.1f}/s" if writing > 0 else "")
     )
     text = strip_think("".join(parts)).strip()
+    if thought or "<think>" in "".join(parts):
+        print("UWAGA: model myslal przed odpowiedzia, to zjada czas i tokeny")
     print(text)
     return text
 

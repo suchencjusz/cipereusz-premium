@@ -224,6 +224,25 @@ class Archive:
         )
         return {int(hour): (int(count), int(people)) for hour, count, people in rows}
 
+    async def channels(self, guild_id: int) -> set[int]:
+        rows = await self._fetchall("SELECT DISTINCT channel_id FROM messages WHERE guild_id = ?", (guild_id,))
+        return {int(row[0]) for row in rows}
+
+    async def hourly(
+        self, guild_id: int, channels: Iterable[int], since: float = 0.0
+    ) -> list[tuple[int, str, int, int, float]]:
+        """Id autora, nick, godzina (sekundy // 3600), ile wiadomosci i ostatnia chwila, tylko z podanych kanalow."""
+        ids = list(channels)
+        marks = ",".join("?" * len(ids))
+        rows = await self._fetchall(
+            f"""
+            SELECT author_id, author, CAST(at / 3600 AS INTEGER) AS hour, COUNT(*), MAX(at)
+            FROM messages WHERE guild_id = ? AND at >= ? AND channel_id IN ({marks}) GROUP BY author_id, hour
+            """,
+            (guild_id, since, *ids),
+        )
+        return [(int(who), str(name), int(hour), int(count), float(at)) for who, name, hour, count, at in rows]
+
     async def windows(self, guild_id: int, seconds: int, since: float, until: float) -> dict[int, dict[int, int]]:
         """Dla kazdego okna (czas // seconds), w ktorym ktos pisal: ile wiadomosci na ktorym kanale."""
         rows = await self._fetchall(

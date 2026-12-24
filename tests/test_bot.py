@@ -1156,6 +1156,19 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.bot._can_show(picture, target), expected)
         self.assertFalse(self.bot._can_show(SimpleNamespace(channel_id=99, nsfw=False), public))
 
+    async def test_chat_stats_reach_the_model_in_conversation(self) -> None:
+        await self.bot.archive.open()
+        self.addAsyncCleanup(self.bot.archive.close)
+        channel = FakeChannel(5)
+        for number in range(3):
+            await self.bot.on_message(make_message(number + 1, KLAKSON, "trąbię", channel))
+        await asyncio.gather(*self.bot._archive_tasks)
+        self.answers = [("statystyki_czatu", '{"co":"ludzie"}'), "klakson, bo nie ma życia"]
+        await self.bot.on_message(make_message(9, ZENOBI, "kto tu najwięcej pisze", channel, mentions=[BOT]))
+        [result] = [message for message in self.requests[1]["messages"] if message["role"] == "tool"]
+        self.assertIn("1. Klakson: 3 (75%), 2. Zenobi: 1 (25%)", result["content"])
+        self.assertEqual(len(channel.sent), 1)
+
     async def test_meme_tool_uses_archive_and_sends_file(self) -> None:
         await self._open_gallery()
         channel = FakeChannel(5)

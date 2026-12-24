@@ -235,7 +235,7 @@ class ChatMixin:
         tools = self.tools.schemas_for(topic) if message_text else []
         history = build_history(turns)
 
-        context = ToolContext(guild_id=guild_id, channel_id=channel.id, target_user_id=target_id)
+        context = ToolContext(guild_id=guild_id, channel_id=channel.id, target_user_id=target_id, channel=channel)
         folded = fold(message_text)
         refused = bool(_NO_MEME_RE.search(folded))
         effect_asked = bool(_EFFECT_REQUEST_RE.search(folded)) and not refused

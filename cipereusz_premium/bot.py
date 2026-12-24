@@ -2172,19 +2172,18 @@ class CipekBot(bridge.Bot):
             return
         names = sorted({
             word for word in (prophecy.clean_word(name) for name in await self._names(guild.id))
-            if prophecy.NIGHT_MIN_WORD <= len(word) <= 10 and not prophecy.is_banned(word)
+            if prophecy.MIN_WORD <= len(word) <= 10 and not prophecy.is_banned(word)
         })
         if not names:
             return
         text = await self._chat_letters(guild.id)
-        others = [word for word in prophecy.PROPHECY_WORDS if len(word) >= prophecy.NIGHT_MIN_WORD]
 
         def hunt() -> tuple[str, str] | None:
             best: prophecy.Prophecy | None = None
             deadline = time.monotonic() + 30
             for name in random.sample(names, min(6, len(names))):
                 hits = prophecy.find_words(text.letters, name)
-                for other in random.sample(others, 10):
+                for other in random.sample(prophecy.PROPHECY_WORDS, 10):
                     found = prophecy.search(text.letters, name, other, hits)
                     if found is not None and (best is None or found.area < best.area):
                         best = found

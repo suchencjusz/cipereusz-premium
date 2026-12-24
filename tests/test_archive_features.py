@@ -104,9 +104,9 @@ class TestProphecy(unittest.TestCase):
         letters = [rng.choice("abcdefghijklmnoprstuwyz") for _ in range(4000)]
         for index, letter in enumerate("kebab"):
             letters[100 + index * 30] = letter
-        for index, letter in enumerate("piwo"):
+        for index, letter in enumerate("wodka"):
             letters[131 + index * 30] = letter
-        found = prophecy.search("".join(letters), "kebab", "piwo")
+        found = prophecy.search("".join(letters), "kebab", "wodka")
         self.assertIsNotNone(found)
         self.assertEqual(found.first.skip, 30)
         self.assertTrue(prophecy.render(found).startswith(b"\x89PNG"))
@@ -263,7 +263,8 @@ class TestBotArchive(unittest.IsolatedAsyncioTestCase):
         self.assertIn("co 25. literę", reply["content"])
         self.assertIn("05.11.2026", reply["content"])
         self.assertIn("file", reply)
-        self.assertEqual((await self.bot._prophecy_reply(GUILD, "trup", "zenek"))["content"], "tego wyrocznia nie czyta")
+        self.assertEqual((await self.bot._prophecy_reply(GUILD, "trupy", "zenek"))["content"], "tego wyrocznia nie czyta")
+        self.assertIn("od 5 do", (await self.bot._prophecy_reply(GUILD, "sejm", "zenek"))["content"])
 
     async def test_night_prophecy_skips_short_words(self) -> None:
         self.bot.config.prophecy_days = 1

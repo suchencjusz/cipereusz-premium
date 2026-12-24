@@ -203,19 +203,36 @@ class TestBotArchive(unittest.IsolatedAsyncioTestCase):
         await self.bot.on_raw_message_delete(SimpleNamespace(message_id=1))
         self.assertEqual(await self.bot.archive.messages(GUILD), [])
 
-    async def test_download_reads_history_once_and_then_stops_early(self) -> None:
-        channel = FakeChannel(5, [make_message(i, ZENOBI, f"wiadomość {i}", FakeChannel(5)) for i in range(1, 1001)])
-        for message in channel.past:
-            message.guild = SimpleNamespace(id=GUILD)
-        report = FakeChannel(6)
-        guild = SimpleNamespace(id=GUILD)
+    @staticmethod
+    def _history(channel_id: int, count: int) -> FakeChannel:
+        channel = FakeChannel(channel_id)
+        channel.past = [
+            make_message(channel_id * 10_000 + i, ZENOBI, f"wiadomość {i}", channel) for i in range(1, count + 1)
+        ]
+        return channel
+
+    async def test_download_fills_gap_behind_many_known_messages(self) -> None:
+        channel, report, guild = self._history(5, 2000), FakeChannel(6), SimpleNamespace(id=GUILD)
         await self.bot._download_history(guild, [channel], report)
-        self.assertEqual((await self.bot.archive.summary(GUILD))[0], 1000)
-        self.assertIn("nowych 1000", report.sent[-1])
-        self.assertTrue(await self.bot.archive.is_complete(5))
-        new, read = await self.bot._download_channel(channel, lambda _: asyncio.sleep(0))
-        self.assertEqual(new, 0)
-        self.assertEqual(read, 600)
+        self.assertIn("nowych 2000", report.sent[-1])
+        # przerwa w dzialaniu bota, po ktorej na zywo doszlo ponad 1000 wiadomosci
+        await self.bot.archive.delete(message.id for message in channel.past[500:900])
+        await self.bot._download_history(guild, [channel], report)
+        self.assertIn("nowych 400, razem 2000", report.sent[-1])
+
+    async def test_download_goes_on_after_broken_channel_and_says_so(self) -> None:
+        broken, working, report = FakeChannel(5), self._history(7, 3), FakeChannel(6)
+        broken.name = "zepsuty"
+
+        async def history(**_kwargs):
+            raise RuntimeError("discord padł")
+            yield
+
+        broken.history = history
+        with self.assertLogs("cipereusz_premium.bot", "ERROR"):
+            await self.bot._download_history(SimpleNamespace(id=GUILD), [broken, working], report)
+        self.assertIn("nowych 3", report.sent[-1])
+        self.assertIn("#zepsuty", report.sent[-1])
 
     async def test_tape_recalls_the_last_equally_long_silence(self) -> None:
         tz = timezone(timedelta(hours=1))

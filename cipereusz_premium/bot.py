@@ -29,7 +29,7 @@ from groq import APIError
 
 from . import analysis, prophecy, rhythm, seismo, words
 from .archive import Archive, ArchivedMessage, Silence
-from .config import BotConfig, load_config
+from .config import POKE_END_HOUR, POKE_START_HOUR, BotConfig, load_config
 from .persona import (
     ABILITIES,
     NIGHT_END_HOUR,
@@ -141,6 +141,8 @@ _BUSY_REPLY = "za dużo was naraz i zabrakło mi tchu, zapytaj jeszcze raz za mi
 # tyle odpoczywa radio miedzy audycjami
 _RADIO_COOLDOWN = 120
 _RADIO_LOG_CHARS = 7000
+# co ile sekund ponawia nieudany start
+_START_RETRY_SECONDS = 60
 # w godzinach duchow kazda minuta ma taka szanse na nawiedzenie (srednio raz na poltorej godziny)
 _HAUNT_CHANCE = 1 / 90
 _HAUNT_TALK_RE = re.compile(r"\b(?:nawiedz|duch|noc|wszed|wchodz|kanal|glos|strasz|slysz|opetan)")
@@ -378,6 +380,7 @@ class CipekBot(bridge.Bot):
         # slowa archiwum liczone raz na jakis czas: gildia -> (kiedy, korpus)
         self._corpus: dict[int, tuple[float, words.Corpus]] = {}
         self._initialized = False
+        self._init_lock = asyncio.Lock()
         self._register_commands()
         self._register_tools()
 
@@ -1242,28 +1245,47 @@ class CipekBot(bridge.Bot):
         await self._initialize()
 
     async def _initialize(self) -> None:
-        if self._initialized:
-            return
-        self._initialized = True
+        async with self._init_lock:
+            if not self._initialized:
+                await self._start_up()
 
-        await self.memory.open()
+    @staticmethod
+    async def _open_store(store: MemoryStore | Archive) -> None:
+        if store.is_open:
+            return
+        try:
+            await store.open()
+        except Exception:
+            # polowicznie otwarta baza udawalaby gotowa przy nastepnej probie
+            await store.close()
+            raise
+
+    async def _start_up(self) -> None:
+        """Po bledzie mozna wywolac jeszcze raz: pomija to, co juz dziala."""
+        def start(loop: tasks.Loop) -> None:
+            if not loop.is_running():
+                loop.start()
+
+        await self._open_store(self.memory)
         force_mode(await self.memory.get_setting("mode"))
         if self.config.memes_enabled:
             await self.gallery.open()
-            self.describe_images.start()
+            start(self.describe_images)
 
-        self.idle_watchdog.start()
-        self.random_ping_watchdog.start()
+        start(self.idle_watchdog)
+        start(self.random_ping_watchdog)
         if self.config.voice_enabled and self.config.haunt_enabled:
-            self.haunt_watchdog.start()
+            start(self.haunt_watchdog)
         if self.config.ideas_enabled:
-            self.ideas_watchdog.start()
+            start(self.ideas_watchdog)
         if self.config.archive_enabled:
-            await self.archive.open()
-            self.archive_watchdog.start()
+            await self._open_store(self.archive)
+            start(self.archive_watchdog)
             if self.config.seismograph_enabled:
-                self.seismo_watchdog.start()
+                start(self.seismo_watchdog)
 
+        # przed synchronizacja: jej blad nie zatrzymuje bota, a ponawianie dobijaloby limity discorda
+        self._initialized = True
         await self.sync_commands()
 
     async def close(self) -> None:
@@ -1296,14 +1318,25 @@ class CipekBot(bridge.Bot):
         before: discord.VoiceState,
         after: discord.VoiceState,
     ) -> None:
-        if member.bot:
+        own = self.user is not None and member.id == self.user.id
+        if member.bot and not own:
             return
 
         session = self.voice_sessions.get(member.guild.id)
         if session is None or session.voice_client is None:
             return
 
-        channel = getattr(session.voice_client, "channel", None)
+        if own:
+            if after.channel is None:
+                log.info("voice: wyrzucono mnie z kanalu (gildia=%s)", member.guild.id)
+                self.voice_sessions.pop(member.guild.id, None)
+                await session.disconnect()
+                return
+            if before.channel == after.channel:
+                return
+            session.channel = after.channel
+
+        channel = after.channel if own else getattr(session.voice_client, "channel", None)
         if channel is None:
             return
 
@@ -1316,7 +1349,13 @@ class CipekBot(bridge.Bot):
 
     async def on_ready(self) -> None:
         print(f"logged in as {self.user}")
-        await self._initialize()
+        while not self.is_closed():
+            try:
+                await self._initialize()
+                return
+            except Exception:
+                log.exception("start: blad, sprobuje ponownie za %d s", _START_RETRY_SECONDS)
+                await asyncio.sleep(_START_RETRY_SECONDS)
 
     async def on_message(self, message: discord.Message) -> None:
         if message.guild is not None:
@@ -1327,6 +1366,9 @@ class CipekBot(bridge.Bot):
 
         if message.author.bot:
             if self.user is None or message.author.id == self.user.id:
+                return
+            # boty moga sie nakrecac tylko na kanale zaczepek; 0 = nigdzie
+            if message.channel.id != self.config.random_channel_id:
                 return
             should_reply = self.user.mentioned_in(message)
             if not should_reply:
@@ -2144,10 +2186,11 @@ class CipekBot(bridge.Bot):
 
     @tracked("pobiera historię czatu")
     async def _download_history(self, guild: discord.Guild, channels: list[Any], report_channel: Any) -> None:
-        """Dociaga stare wiadomosci; kanal przejrzany do konca nastepnym razem tylko do znanych."""
+        """Dociaga stare wiadomosci. Zawsze cala historie, bo luka moze byc za dowolnie wieloma znanymi."""
         self._downloading.add(guild.id)
         started = time.monotonic()
         added = seen = 0
+        broken: list[str] = []
         status = None
         try:
             status = await report_channel.send("📥 pobieram historię…")
@@ -2164,16 +2207,19 @@ class CipekBot(bridge.Bot):
 
         try:
             for index, channel in enumerate(channels, 1):
-                new, read = await self._download_channel(
-                    channel, lambda read, i=index, c=channel: progress(
-                        f"kanał {i}/{len(channels)} (#{c.name}), przejrzane {seen + read}"
+                try:
+                    new, read = await self._download_channel(
+                        channel, lambda read, i=index, c=channel: progress(
+                            f"kanał {i}/{len(channels)} (#{c.name}), przejrzane {seen + read}"
+                        )
                     )
-                )
+                except Exception:
+                    log.exception("pobierz: kanal #%s przerwany (gildia=%s)", channel.name, guild.id)
+                    broken.append(f"#{channel.name}")
+                    continue
                 added += new
                 seen += read
                 await progress(f"kanały {index}/{len(channels)}, przejrzane {seen}, nowe {added}")
-        except Exception:
-            log.exception("pobierz: przerwane (gildia=%s)", guild.id)
         finally:
             self._downloading.discard(guild.id)
             self._corpus.pop(guild.id, None)
@@ -2183,15 +2229,16 @@ class CipekBot(bridge.Bot):
         minutes = (time.monotonic() - started) / 60
         log.info("pobierz: gildia=%s przejrzane=%d nowe=%d razem=%d", guild.id, seen, added, total)
         try:
-            await report_channel.send(f"📚 archiwum: nowych {added}, razem {total}{since} ({minutes:.0f} min)")
+            await report_channel.send(
+                f"📚 archiwum: nowych {added}, razem {total}{since} ({minutes:.0f} min)"
+                + (f"\n⚠️ przerwane błędem, puść /pobierz jeszcze raz: {', '.join(broken)}"[:1500] if broken else "")
+            )
         except discord.HTTPException:
             log.warning("pobierz: nie da sie wyslac podsumowania", exc_info=True)
 
     async def _download_channel(self, channel: Any, progress: Callable[[int], Awaitable[None]]) -> tuple[int, int]:
-        complete = await self.archive.is_complete(channel.id)
-        added = read = idle = 0
+        added = read = 0
         batch: list[ArchivedMessage] = []
-        finished = True
         try:
             async for message in channel.history(limit=None, oldest_first=False):
                 read += 1
@@ -2199,23 +2246,13 @@ class CipekBot(bridge.Bot):
                 if row is not None:
                     batch.append(row)
                 if len(batch) >= 200:
-                    fresh = await self.archive.add(batch)
-                    added += fresh
+                    added += await self.archive.add(batch)
                     batch = []
-                    idle = 0 if fresh else idle + 1
-                    # kanal byl juz pobrany do konca, a dalej sa same znane wiadomosci
-                    if complete and idle >= 3:
-                        finished = False
-                        break
                 if read % 5000 == 0:
                     await progress(read)
         except discord.Forbidden:
             log.info("pobierz: brak dostepu do #%s", getattr(channel, "name", channel.id))
-            return added + await self.archive.add(batch), read
-        added += await self.archive.add(batch)
-        if finished:
-            await self.archive.set_complete(channel.id)
-        return added, read
+        return added + await self.archive.add(batch), read
 
     async def _words(self, guild_id: int) -> words.Corpus:
         """Slowa z archiwum, liczone najwyzej raz na godzine."""
@@ -2761,7 +2798,7 @@ class CipekBot(bridge.Bot):
                 # nocny serwer moze pracowac cala dobe, wiec dzienne sprawy ida niezaleznie
                 if self._night_window(2, 6) and await self._night_turn():
                     await self._night_jobs(guild, now)
-                if self.config.random_ping_start_hour <= now.hour <= self.config.random_ping_end_hour:
+                if POKE_START_HOUR <= now.hour <= POKE_END_HOUR:
                     await self._post_prophecy(guild)
                     if self.config.rhythm_enabled:
                         await self._check_rhythm(guild)
@@ -3371,24 +3408,22 @@ class CipekBot(bridge.Bot):
     def _next_random_time(self, base: datetime) -> datetime:
         min_seconds = self.config.random_ping_min_seconds
         max_seconds = self.config.random_ping_max_seconds
-        start_hour = self.config.random_ping_start_hour
-        end_hour = self.config.random_ping_end_hour
 
         delay_seconds = random.uniform(min_seconds, max_seconds)
         candidate = base + timedelta(seconds=delay_seconds)
 
-        if start_hour <= candidate.hour <= end_hour:
+        if POKE_START_HOUR <= candidate.hour <= POKE_END_HOUR:
             return candidate
 
         next_day = candidate.date()
 
-        if candidate.hour > end_hour:
+        if candidate.hour > POKE_END_HOUR:
             next_day = (candidate + timedelta(days=1)).date()
 
         base_tz = base.tzinfo or timezone.utc
         start = datetime.combine(next_day, datetime.min.time(), tzinfo=base_tz)
-        window_start = start.replace(hour=start_hour)
-        window_length_seconds = max(3600, (end_hour - start_hour + 1) * 3600)
+        window_start = start.replace(hour=POKE_START_HOUR)
+        window_length_seconds = (POKE_END_HOUR - POKE_START_HOUR + 1) * 3600
 
         return window_start + timedelta(seconds=delay_seconds % window_length_seconds)
 
@@ -3441,9 +3476,7 @@ class CipekBot(bridge.Bot):
         if not self.config.random_ping_enabled:
             return
 
-        start_hour = self.config.random_ping_start_hour
-        end_hour = self.config.random_ping_end_hour
-        if not (start_hour <= now.hour <= end_hour):
+        if not (POKE_START_HOUR <= now.hour <= POKE_END_HOUR):
             return
        
         for guild in self.guilds:
@@ -3586,7 +3619,7 @@ class CipekBot(bridge.Bot):
         if last_proactive is not None and last_proactive >= last_activity:
             return False
         local_hour = now.astimezone(_get_local_tz()).hour
-        return self.config.random_ping_start_hour <= local_hour <= self.config.random_ping_end_hour
+        return POKE_START_HOUR <= local_hour <= POKE_END_HOUR
 
     @tasks.loop(seconds=60)
     async def idle_watchdog(self) -> None:

@@ -25,6 +25,11 @@ def _env_bool(name: str, default: bool) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "y", "on"}
 
 
+# godziny wszystkich zaczepek, wlacznie z ostatnia: od 12:00 do 23:59
+POKE_START_HOUR = 12
+POKE_END_HOUR = 23
+
+
 @dataclass(slots=True)
 class BotConfig:
     discord_token: str
@@ -54,8 +59,6 @@ class BotConfig:
     random_ping_enabled: bool
     random_ping_min_seconds: int
     random_ping_max_seconds: int
-    random_ping_start_hour: int
-    random_ping_end_hour: int
     random_channel_id: int
     image_reply_chance: float
     random_image_chance: float
@@ -114,15 +117,6 @@ def load_config() -> BotConfig:
     random_ping_max_seconds = int(os.getenv("RANDOM_PING_MAX_SECONDS", "36000"))
     random_ping_min_seconds = max(60, random_ping_min_seconds)
     random_ping_max_seconds = max(random_ping_min_seconds, random_ping_max_seconds)
-    random_ping_start_hour = int(os.getenv("RANDOM_PING_START_HOUR", "12"))
-    random_ping_end_hour = int(os.getenv("RANDOM_PING_END_HOUR", "23"))
-    random_ping_start_hour = max(0, min(23, random_ping_start_hour))
-    random_ping_end_hour = max(0, min(23, random_ping_end_hour))
-    if random_ping_end_hour < random_ping_start_hour:
-        random_ping_start_hour, random_ping_end_hour = (
-            random_ping_end_hour,
-            random_ping_start_hour,
-        )
 
     random_channel_id = int(os.getenv("RANDOM_CHANNEL_ID", "0"))
 
@@ -196,8 +190,6 @@ def load_config() -> BotConfig:
         random_ping_enabled=random_ping_enabled,
         random_ping_min_seconds=random_ping_min_seconds,
         random_ping_max_seconds=random_ping_max_seconds,
-        random_ping_start_hour=random_ping_start_hour,
-        random_ping_end_hour=random_ping_end_hour,
         random_channel_id=random_channel_id,
         image_reply_chance=image_reply_chance,
         random_image_chance=random_image_chance,

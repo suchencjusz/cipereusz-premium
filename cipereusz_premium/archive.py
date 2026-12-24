@@ -72,8 +72,6 @@ class Archive:
             """,
             "CREATE INDEX IF NOT EXISTS messages_time ON messages (guild_id, at)",
             "CREATE INDEX IF NOT EXISTS messages_author ON messages (author_id)",
-            # kanal przejrzany przez /pobierz do samego poczatku
-            "CREATE TABLE IF NOT EXISTS complete_channels (channel_id INTEGER PRIMARY KEY)",
             # zaczepki bota: kiedy, jaka, kiedy ktos pisal przed nia i kiedy pierwszy raz po niej
             """
             CREATE TABLE IF NOT EXISTS pokes (
@@ -148,12 +146,6 @@ class Archive:
 
     async def forget_user(self, author_id: int) -> int:
         return await self._write("DELETE FROM messages WHERE author_id = ?", [(author_id,)])
-
-    async def is_complete(self, channel_id: int) -> bool:
-        return bool(await self._fetchall("SELECT 1 FROM complete_channels WHERE channel_id = ?", (channel_id,)))
-
-    async def set_complete(self, channel_id: int) -> None:
-        await self._write("INSERT OR IGNORE INTO complete_channels VALUES (?)", [(channel_id,)])
 
     async def summary(self, guild_id: int) -> tuple[int, float | None, float | None]:
         """Ile wiadomosci, pierwsza i ostatnia chwila."""

@@ -2,6 +2,8 @@
 
 Next gen of [cipereusz](https://github.com/suchencjusz/cipereusz) (now with real AI!!1!)
 
+Unlike github.com/suchencjusz/cipereusz, this project is my experiment with the phenomenon known as “vibecoding”
+
 ![cipereusz-premium](readme_image.png)
 
 <img width="495" height="66" alt="obraz" src="https://github.com/user-attachments/assets/c4e5f108-99b4-43e1-9c47-4afb1810183a" />
@@ -43,6 +45,15 @@ Pelny opis kazdej zmiennej jest w `.env.example`.
 
 ```bash
 docker compose up --build
+```
+
+## Testy
+
+Python 3.12, z katalogu repozytorium:
+
+```bash
+pip install .
+python -m unittest discover tests
 ```
 
 ## Porownanie modeli

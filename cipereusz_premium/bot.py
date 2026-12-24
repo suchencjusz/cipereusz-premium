@@ -846,7 +846,12 @@ class CipekBot(bridge.Bot):
                 return
             if teraz:
                 await ctx.defer(ephemeral=True)
-                added = await self._night_analyses(ctx.guild)
+                try:
+                    added = await self._night_analyses(ctx.guild)
+                except _NO_MODEL:
+                    log.warning("analiza: zaden model nie odpowiedzial", exc_info=True)
+                    await ctx.respond(_BUSY_REPLY, ephemeral=True)
+                    return
                 await ctx.respond(
                     f"nowych analiz: {added}; lista: /analiza" if added is not None
                     else f"za mało archiwum (trzeba {_ANALYSES_MIN_MESSAGES} wiadomości) albo kolejka pełna ({_ANALYSES_MAX})",
@@ -2282,6 +2287,8 @@ class CipekBot(bridge.Bot):
         try:
             answer = await self.llm.write_script(_DEFINE_PROMPT, request, 700, background=background)
         except _NO_MODEL:
+            if background:
+                raise
             log.warning("slownik: zaden model nie napisal definicji", exc_info=True)
             return definitions
         wanted = {entry.word for entry in missing[:8]}
@@ -2322,9 +2329,13 @@ class CipekBot(bridge.Bot):
         key = f"gramatyka_sad:{guild_id}"
         verdicts: dict[str, bool] = json.loads(await self.memory.get_setting(key) or "{}")
         unjudged = [rule for rule in rules if _rule_id(rule) not in verdicts]
+        failure: Exception | None = None
         if judge and unjudged:
-            verdicts.update(await self._judge_rules(unjudged))
-            await self.memory.set_setting(key, json.dumps(verdicts))
+            try:
+                verdicts.update(await self._judge_rules(unjudged))
+                await self.memory.set_setting(key, json.dumps(verdicts))
+            except _NO_MODEL as exc:
+                failure = exc
         saved = [
             {"text": rule.describe(), "examples": [new for _, new in rule.pairs[:4]], "uses": rule.uses,
              "people": len(rule.authors), "judged": _rule_id(rule) in verdicts}
@@ -2334,6 +2345,9 @@ class CipekBot(bridge.Bot):
         await self.memory.set_setting(
             f"gramatyka:{guild_id}", json.dumps({"at": time.time(), "rules": saved}, ensure_ascii=False)
         )
+        if failure is not None:
+            # reguly sa zapisane, ale bez sedziego noc jest niedokonczona
+            raise failure
         return saved
 
     async def _judge_rules(self, rules: list[words.Rule]) -> dict[str, bool]:
@@ -2342,11 +2356,7 @@ class CipekBot(bridge.Bot):
             f"{index}. {rule.describe()}: " + ", ".join(f"{old} → {new}" for old, new in rule.pairs[:6])
             for index, rule in enumerate(rules, 1)
         )
-        try:
-            answer = await self.llm.write_script(_JUDGE_PROMPT, request, 40 + 12 * len(rules), background=True)
-        except _NO_MODEL:
-            log.warning("skryba: sedzia nie odpowiedzial", exc_info=True)
-            return {}
+        answer = await self.llm.write_script(_JUDGE_PROMPT, request, 40 + 12 * len(rules), background=True)
         verdicts = {}
         for number, verdict in re.findall(r"(\d+)\s*[:.)\-–]\s*\**\s*(tak|nie)", answer.lower()):
             if 1 <= int(number) <= len(rules):
@@ -2768,16 +2778,32 @@ class CipekBot(bridge.Bot):
 
     @tracked("nocne zadania")
     async def _night_jobs(self, guild: discord.Guild, now: datetime) -> None:
-        """Raz na noc: reguly skryby, definicje do slownika i szukanie przepowiedni."""
-        key = f"noc:{guild.id}"
-        if await self.memory.get_setting(key) == f"{now:%Y-%m-%d}":
+        """Raz na noc: reguly skryby, slownik, przepowiednia i analizy; nieudane wracaja przy nastepnym obiegu."""
+        key, today = f"noc:{guild.id}", f"{now:%Y-%m-%d}"
+        if await self.memory.get_setting(key) == today:
             return
-        await self.memory.set_setting(key, f"{now:%Y-%m-%d}")
-        if self.config.scribe_enabled:
-            await self._refresh_grammar(guild.id, judge=True)
-        await self._define_words(guild, background=True)
-        await self._night_prophecy(guild)
-        await self._night_analyses(guild)
+        jobs = {
+            "gwara": lambda: self._refresh_grammar(guild.id, judge=True),
+            "slownik": lambda: self._define_words(guild, background=True),
+            "przepowiednia": lambda: self._night_prophecy(guild),
+            "analizy": lambda: self._night_analyses(guild),
+        }
+        if not self.config.scribe_enabled:
+            del jobs["gwara"]
+        finished = True
+        for name, job in jobs.items():
+            # kazde zadanie odhacza sie osobno, wiec restart nie gubi reszty ani nie powtarza zrobionych
+            if await self.memory.get_setting(f"{key}:{name}") == today:
+                continue
+            try:
+                await job()
+            except Exception:
+                log.exception("nocne zadania: %s nieudane, sprobuje znowu (gildia=%s)", name, guild.id)
+                finished = False
+            else:
+                await self.memory.set_setting(f"{key}:{name}", today)
+        if finished:
+            await self.memory.set_setting(key, today)
 
     # --- analizy archiwum ----------------------------------------------------
 
@@ -2836,29 +2862,32 @@ class CipekBot(bridge.Bot):
         )
 
     async def _night_analyses(self, guild: discord.Guild) -> int | None:
-        """Model wymysla pytania o czat i liczy je; wyniki czekaja w /analiza. None, gdy nie ma czego liczyc."""
+        """Model wymysla pytania o czat i liczy je; wyniki czekaja w /analiza. None, gdy nie ma czego liczyc.
+
+        Gdy modele leza i nic nie powstalo, rzuca _NO_MODEL.
+        """
         queued = await self._queued_analyses(guild.id)
         count, _, _ = await self.archive.summary(guild.id)
         if count < _ANALYSES_MIN_MESSAGES or len(queued) >= _ANALYSES_MAX:
             return None
         asked_key = f"analizy_pytania:{guild.id}"
         asked: list[str] = json.loads(await self.memory.get_setting(asked_key) or "[]")
-        try:
-            text = await self.llm.write_script(
-                analysis.QUESTIONS_PROMPT.format(
-                    count=_ANALYSES_PER_NIGHT, schema=await self._analysis_schema(guild),
-                    pieces=analysis.pieces_text(await self._analysis_words(guild), self._analysis_channels(guild)),
-                    asked="; ".join(asked[-40:]) or "nic",
-                ),
-                "Wymyśl pytania.", 300, background=True,
-            )
-        except _NO_MODEL:
-            log.warning("analiza: zaden model nie wymyslil pytan", exc_info=True)
-            return 0
+        text = await self.llm.write_script(
+            analysis.QUESTIONS_PROMPT.format(
+                count=_ANALYSES_PER_NIGHT, schema=await self._analysis_schema(guild),
+                pieces=analysis.pieces_text(await self._analysis_words(guild), self._analysis_channels(guild)),
+                asked="; ".join(asked[-40:]) or "nic",
+            ),
+            "Wymyśl pytania.", 300, background=True,
+        )
         before = len(queued)
         for question in analysis.parse_questions(text, _ANALYSES_PER_NIGHT):
-            asked.append(question)
             result = await self._analyze(guild, question, background=True)
+            if result == _BUSY_REPLY:
+                if len(queued) == before:
+                    raise NoModelError("modele padly, zanim policzyly choc jedna analize")
+                break
+            asked.append(question)
             if isinstance(result, analysis.Analysis) and result.rows:
                 queued.append(result)
             log.info("analiza: gildia=%s %r -> %s", guild.id, question, "ok" if isinstance(result, analysis.Analysis) else result)

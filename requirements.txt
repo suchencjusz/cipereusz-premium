@@ -101,6 +101,7 @@ multidict==7.3.0
     #   yarl
 numpy==2.5.5
     # via
+    #   cipereusz-premium (pyproject.toml)
     #   ctranslate2
     #   onnxruntime
 onnxruntime==1.32.0

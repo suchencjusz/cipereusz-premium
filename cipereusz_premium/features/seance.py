@@ -1,4 +1,4 @@
-"""Seans ze zmarlym czatem: komenda /seans."""
+"""Duch dawnego czatu: komenda /duch."""
 
 from __future__ import annotations
 
@@ -38,9 +38,9 @@ def _quote(found: seance.Seance) -> ArchivedMessage | None:
 
 class SeanceMixin:
     def _register_seance_commands(self) -> None:
-        @self.bridge_command(name="seans")
+        @self.bridge_command(name="duch")
         @commands.cooldown(1, 30, commands.BucketType.guild)
-        async def seans(ctx: bridge.BridgeContext) -> None:
+        async def duch(ctx: bridge.BridgeContext) -> None:
             """znajduje dawny dzien najbardziej podobny do dzisiejszego i mowi, co bylo potem"""
             if ctx.guild is None or not self.archive.is_open:
                 await ctx.respond("to dziala tylko na serwerze z archiwum", ephemeral=True)
@@ -51,7 +51,7 @@ class SeanceMixin:
     async def _seance_reply(self, guild_id: int, channel: Any) -> dict[str, Any]:
         now = _now_local()
         messages = await self.archive.messages(guild_id, until=now.timestamp())
-        # seans cytuje i podaje tematy, wiec bierze tylko kanaly, ktore widza wszyscy czytajacy odpowiedz
+        # duch cytuje i podaje tematy, wiec bierze tylko kanaly, ktore widza wszyscy czytajacy odpowiedz
         visible = {
             channel_id for channel_id in {message.channel_id for message in messages}
             if self._can_show_from(channel_id, channel)
@@ -72,7 +72,7 @@ class SeanceMixin:
         today, match = found.today, found.match
         moment = datetime.fromtimestamp(match.cut, _get_local_tz())
         embed = discord.Embed(
-            title="🕯️ seans ze zmarłym czatem",
+            title="🕯️ duch dawnego czatu",
             description=(
                 f"zgłosił się duch dnia **{moment:%d.%m.%Y}** ({WEEKDAYS[moment.weekday()]}). "
                 f"z {found.searched} dawnych dni ten do godziny {moment:%H:%M} był najbardziej podobny do dzisiejszego."

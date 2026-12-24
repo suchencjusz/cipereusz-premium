@@ -1,4 +1,4 @@
-"""Seans ze zmarlym czatem: dzien z archiwum najbardziej podobny do dzisiejszego i to, co stalo sie potem.
+"""Duch dawnego czatu: dzien z archiwum najbardziej podobny do dzisiejszego i to, co stalo sie potem.
 
 Bez modelu jezykowego, same obliczenia. Dzis od 5:00 do teraz porownujemy z tym samym kawalkiem kazdego
 dawnego dnia w trzech cechach: ruch godzina po godzinie, kto pisal i jakie slowa padaly. Kazda cecha ma inna

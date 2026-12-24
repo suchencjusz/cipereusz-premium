@@ -7,7 +7,8 @@ from unittest import mock
 try:
     from cipereusz_premium import analysis
     from cipereusz_premium.archive import Archive, ArchivedMessage
-    from cipereusz_premium.bot import CipekBot, _analysis_embed
+    from cipereusz_premium.bot import CipekBot
+    from cipereusz_premium.features.analysis import _analysis_embed
     from cipereusz_premium.config import load_config
 except ImportError as exc:
     raise unittest.SkipTest(f"brak zaleznosci: {exc}")

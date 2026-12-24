@@ -17,7 +17,8 @@ try:
     from groq import RateLimitError
     from PIL import Image
 
-    from cipereusz_premium.bot import _EFFECT_REQUEST_RE, _MEME_REQUEST_RE, _NO_MEME_RE, CipekBot, _wanted_effect
+    from cipereusz_premium.bot import CipekBot
+    from cipereusz_premium.features.chat import _EFFECT_REQUEST_RE, _MEME_REQUEST_RE, _NO_MEME_RE, _wanted_effect
     from cipereusz_premium.config import load_config
     from cipereusz_premium.llm import OPENROUTER_URL, _must_reason
     from cipereusz_premium.persona import force_mode, forced_mode
@@ -652,7 +653,7 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         # discord dokleja podglad dopiero chwile po wyslaniu wiadomosci
         proxy = "https://images-ext-1.discordapp.net/external/x/http/192.168.0.1/a.png"
         channel.past = [make_message(1, ZENOBI, message.content, channel, embeds=[self._link_embed(proxy)])]
-        with mock.patch("cipereusz_premium.bot._EMBED_WAIT", 0), \
+        with mock.patch("cipereusz_premium.features.images._EMBED_WAIT", 0), \
                 mock.patch.object(self.bot, "_download_image", mock.AsyncMock(return_value=b"obrazek")) as download:
             self.assertEqual(await self.bot._first_image_bytes(message), b"obrazek")
             self.assertEqual([call.args[0] for call in download.call_args_list], [proxy])
@@ -676,7 +677,7 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         message = self._picture_message(1, ZENOBI, "przerób to na mema", channel, mentions=[BOT])
         message.attachments[0].read = mock.AsyncMock(return_value=original)
         self.answers = ["poniedziałek rano"]
-        with mock.patch("cipereusz_premium.bot.render_meme", return_value=(b"mem", "mem.jpg")) as render:
+        with mock.patch("cipereusz_premium.features.memes.render_meme", return_value=(b"mem", "mem.jpg")) as render:
             await self.bot.on_message(message)
         await asyncio.gather(*self.bot._archive_tasks)
         url = self.requests[0]["messages"][-1]["content"][1]["image_url"]["url"]
@@ -993,7 +994,8 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         run = self.bot.ideas_watchdog.coro
         with mock.patch.object(CipekBot, "guilds", new=[SimpleNamespace(id=GUILD)]), \
                 mock.patch.object(self.bot, "_invent_modules", invent), \
-                mock.patch("cipereusz_premium.bot._now_local") as now:
+                mock.patch("cipereusz_premium.features.ideas._now_local") as now, \
+                mock.patch("cipereusz_premium.features.archive._now_local", now):
             for moment, expected in (
                 (night.replace(hour=3), 0), (night, 1), (night.replace(hour=12), 1), (night.replace(hour=5), 2),
                 (night.replace(hour=6), 2), (night + timedelta(days=1), 3),
@@ -1023,7 +1025,7 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
 
         self.answers = ["## WIADOMOŚCI\nzenobi zjadł karpia\n## SPONSOR\nbudex"]
         self.bot.tts.load_extra = mock.AsyncMock()
-        with mock.patch("cipereusz_premium.bot._fetch_url", side_effect=OSError("brak sieci")):
+        with mock.patch("cipereusz_premium.features.radio._fetch_url", side_effect=OSError("brak sieci")):
             self.assertTrue(await ask("cipek puść radio"))
             await ask("puść radio")
         prompt = self.requests[0]["messages"][1]["content"]
@@ -1048,7 +1050,7 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.bot._haunt(guild, min_people=2), "nie ma kogo nawiedzic")
 
         self.answers = ["zenobi, lodówka pamięta karpia."]
-        with mock.patch("cipereusz_premium.bot.VoiceSession.haunt", mock.AsyncMock()) as haunt:
+        with mock.patch("cipereusz_premium.features.voice.VoiceSession.haunt", mock.AsyncMock()) as haunt:
             self.assertEqual(await self.bot._haunt(guild, min_people=1), "")
         haunt.assert_awaited_once()
         self.assertEqual(self.bot.voice_sessions, {})
@@ -1214,7 +1216,7 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         self.bot._referenced_message = mock.AsyncMock(return_value=own)
         # model nie uzyl narzedzia: obrazek i tak jest przysmazony, a jego tekst zostaje komentarzem
         self.answers = ["chrupiące"]
-        with mock.patch("cipereusz_premium.bot.render_meme", return_value=(b"x", "mem.jpg")) as render:
+        with mock.patch("cipereusz_premium.features.memes.render_meme", return_value=(b"x", "mem.jpg")) as render:
             await self.bot.on_message(make_message(2, ZENOBI, "przysmaż to", channel, mentions=[BOT]))
             self.assertEqual(render.call_args.args[1:], ("", "anton", "brak", "smazony"))
             self.assertEqual((channel.sent, channel.files[0].filename), (["chrupiące"], "mem.jpg"))

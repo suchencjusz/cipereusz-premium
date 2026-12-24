@@ -72,6 +72,7 @@ class TestNightModel(unittest.IsolatedAsyncioTestCase):
         server.answers = ["<think>hmm</think>gotowe"]
         self.assertEqual(await night.ask([{"role": "user", "content": "x"}], 50), "gotowe")
         self.assertEqual(night.answered, 1)
+        self.assertTrue(server.asked[0]["messages"][-1]["content"].endswith("/no_think"))
         self.assertGreater(night.last_speed, 0)
 
     async def test_down_server_gets_woken_once(self) -> None:

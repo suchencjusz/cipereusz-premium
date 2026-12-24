@@ -18,6 +18,7 @@ import openai
 from dotenv import load_dotenv
 
 from .bot import _DEFINE_PROMPT, _JUDGE_PROMPT, _NIGHT_TEST
+from .night import without_thinking
 from .ideas import IDEAS_PROMPT, MAX_TOKENS as IDEAS_MAX_TOKENS, build_request
 from .text import strip_think
 
@@ -60,7 +61,7 @@ async def run(client: openai.AsyncOpenAI, model: str, name: str, system: str, us
     chunks = 0
     usage = None
     stream = await client.chat.completions.create(
-        model=model, messages=messages, max_tokens=max_tokens, temperature=0.7,
+        model=model, messages=without_thinking(model, messages), max_tokens=max_tokens, temperature=0.7,
         stream=True, stream_options={"include_usage": True},
     )
     async for chunk in stream:

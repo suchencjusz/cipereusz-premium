@@ -265,6 +265,22 @@ class TestBotArchive(unittest.IsolatedAsyncioTestCase):
         self.assertIn("file", reply)
         self.assertEqual((await self.bot._prophecy_reply(GUILD, "trup", "zenek"))["content"], "tego wyrocznia nie czyta")
 
+    async def test_night_prophecy_skips_short_words(self) -> None:
+        self.bot.config.prophecy_days = 1
+        self.bot._names = mock.AsyncMock(return_value=["Kizz", "Zenobi"])
+        self.bot._chat_letters = mock.AsyncMock(return_value=SimpleNamespace(letters="abc" * 100))
+        tried: list[tuple[str, str]] = []
+
+        def search(_letters, first, second, _hits=None):
+            tried.append((first, second))
+            return None
+
+        with mock.patch("cipereusz_premium.prophecy.search", side_effect=search):
+            await self.bot._night_prophecy(SimpleNamespace(id=GUILD))
+        self.assertTrue(tried)
+        self.assertEqual({first for first, _ in tried}, {"zenobi"})
+        self.assertTrue(all(len(second) >= 5 for _, second in tried))
+
     async def test_dictionary_definitions_come_from_one_request_and_stay(self) -> None:
         messages = [
             row(i * 10 + a, author, d * DAY + a, "znowu szmulek, szmulek jest dobry")

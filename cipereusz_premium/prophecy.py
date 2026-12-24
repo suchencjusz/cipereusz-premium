@@ -51,6 +51,8 @@ PROPHECY_WORDS = (
     "skarb", "zloto", "jacht", "tesla", "sushi", "grill", "mecz", "gol", "medal", "fortuna", "spadek",
     "laska", "dzik", "kot", "pies", "sejm", "prezes", "zamek", "wojsko", "pociag", "paryz", "rzym",
 )
+# w nocy tylko slowa od tylu liter: krotkie znajduja sie wszedzie, wiec nikogo nie dziwia
+NIGHT_MIN_WORD = 5
 
 
 @dataclass(slots=True)

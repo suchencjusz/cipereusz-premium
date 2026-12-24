@@ -14,16 +14,18 @@ try:
 except ImportError as exc:
     raise unittest.SkipTest(f"brak zaleznosci: {exc}")
 
+# o 21:00 NOAA zaczyna nowe okno i liczy od zera
 NOAA = json.dumps([
+    {"time_tag": "2026-12-24T17:50:00", "kp_index": 7, "estimated_kp": 7.0, "kp": "7Z"},
     {"time_tag": "2026-12-24T20:55:00", "kp_index": 6, "estimated_kp": 5.67, "kp": "6M"},
-    {"time_tag": "2026-12-24T20:56:00", "kp_index": 5, "estimated_kp": 5.33, "kp": "5P"},
-    {"time_tag": "2026-12-24T20:57:00", "kp_index": None, "estimated_kp": None, "kp": None},
+    {"time_tag": "2026-12-24T21:01:00", "kp_index": 0, "estimated_kp": 0.33, "kp": "0P"},
+    {"time_tag": "2026-12-24T21:02:00", "kp_index": None, "estimated_kp": None, "kp": None},
 ])
 
 
 class TestStorm(unittest.TestCase):
-    def test_newest_complete_reading_in_utc(self) -> None:
-        self.assertEqual(storm.parse_kp(NOAA), storm.Reading(5.33, 1798145760))
+    def test_highest_reading_of_last_3_hours(self) -> None:
+        self.assertEqual(storm.parse_kp(NOAA), storm.Reading(5.67, 1798146060))
         with self.assertRaises(ValueError):
             storm.parse_kp("[]")
 
@@ -63,8 +65,8 @@ class TestBotStorm(unittest.IsolatedAsyncioTestCase):
         with mock.patch("cipereusz_premium.features.storm._fetch_url", return_value=NOAA):
             reply = await self.bot._storm_reply()
         field = reply["embed"].fields[0]
-        self.assertEqual(field.name, "Kp 5,33")
-        self.assertIn("<t:1798145760:t>", field.value)
+        self.assertEqual(field.name, "Kp 5,67")
+        self.assertIn("<t:1798146060:t>", field.value)
         self.assertEqual(reply["file"].filename, "fraktal.png")
 
     async def test_noaa_down_but_own_kp_works(self) -> None:

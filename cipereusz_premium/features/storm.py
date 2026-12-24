@@ -46,7 +46,7 @@ class StormMixin:
             except Exception:
                 log.warning("fraktal: noaa nie odpowiada", exc_info=True)
                 return {"content": "NOAA nie odpowiada, spróbuj później albo podaj własne kp, np. /fraktal kp:7"}
-            kp, source = reading.kp, f"odczyt NOAA z <t:{reading.at}:t>"
+            kp, source = reading.kp, f"najwyższy odczyt NOAA z 3 godzin do <t:{reading.at}:t>"
         image, chaos = await asyncio.to_thread(lambda: (storm.render(kp), storm.chaos(kp)))
         number = f"{kp:.2f}".rstrip("0").rstrip(".").replace(".", ",")
         embed = discord.Embed(title="🧲 fraktal z burzy magnetycznej", description=_EXPLANATION, color=discord.Color.dark_teal())

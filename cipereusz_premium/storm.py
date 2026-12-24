@@ -11,7 +11,7 @@ import io
 import json
 import math
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import numpy as np
 from PIL import Image
@@ -21,6 +21,8 @@ NOAA_URL = "https://services.swpc.noaa.gov/json/planetary_k_index_1m.json"
 KP_MAX = 9.0
 SIZE = 1000
 
+# NOAA co 3 godziny zaczyna szacunek od zera, wiec sam ostatni odczyt pokazywalby spokoj w srodku burzy
+_WINDOW = timedelta(hours=3)
 _TAU = 2 * math.pi
 # krotki tor daje smugi, dlugi zamienilby chaos w szum
 _STEPS = 18
@@ -45,13 +47,16 @@ class Reading:
 
 
 def parse_kp(text: str) -> Reading:
-    """Najnowszy odczyt; ValueError, gdy NOAA nie przyslala zadnego."""
-    rows = [row for row in json.loads(text) if row.get("estimated_kp") is not None]
-    if not rows:
+    """Najwyzszy odczyt z ostatnich 3 godzin i czas najnowszego; ValueError, gdy NOAA nie przyslala zadnego."""
+    readings = [
+        (datetime.fromisoformat(row["time_tag"]).replace(tzinfo=timezone.utc), float(row["estimated_kp"]))
+        for row in json.loads(text) if row.get("estimated_kp") is not None
+    ]
+    if not readings:
         raise ValueError("brak odczytow Kp")
-    last = max(rows, key=lambda row: row["time_tag"])
-    at = datetime.fromisoformat(last["time_tag"]).replace(tzinfo=timezone.utc)
-    return Reading(min(KP_MAX, max(0.0, float(last["estimated_kp"]))), int(at.timestamp()))
+    newest = max(at for at, _ in readings)
+    kp = max(kp for at, kp in readings if newest - at < _WINDOW)
+    return Reading(min(KP_MAX, max(0.0, kp)), int(newest.timestamp()))
 
 
 def describe(kp: float) -> str:

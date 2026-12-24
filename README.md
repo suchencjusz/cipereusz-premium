@@ -45,6 +45,15 @@ Pelny opis kazdej zmiennej jest w `.env.example`.
 docker compose up --build
 ```
 
+## Testy
+
+Python 3.12, z katalogu repozytorium:
+
+```bash
+pip install .
+python -m unittest discover tests
+```
+
 ## Porownanie modeli
 
 ```bash

@@ -235,7 +235,7 @@ class ChatMixin:
         tools = self.tools.schemas_for(topic) if message_text else []
         history = build_history(turns)
 
-        context = ToolContext(guild_id=guild_id, channel_id=channel.id, target_user_id=target_id)
+        context = ToolContext(guild_id=guild_id, channel_id=channel.id, target_user_id=target_id, channel=channel)
         folded = fold(message_text)
         refused = bool(_NO_MEME_RE.search(folded))
         effect_asked = bool(_EFFECT_REQUEST_RE.search(folded)) and not refused
@@ -403,7 +403,9 @@ class ChatMixin:
             asyncio.create_task(voice_session.speak(draft.text))
 
         if not draft.image_url and draft.meme is None:
-            await self._maybe_send_image_reply(message, guild_id, chance=self.config.image_reply_chance)
+            await self._maybe_send_image_message(
+                message.channel, chance=self.config.image_reply_chance, reply_to=message, topic=content
+            )
 
     async def _random_interruption(self, message: discord.Message) -> None:
         if message.guild is None or message.guild.me is None:
@@ -431,7 +433,7 @@ class ChatMixin:
 
         if not draft.image_url:
             await self._maybe_send_image_message(
-                message.channel, message.guild.id, chance=self.config.image_reply_chance
+                message.channel, chance=self.config.image_reply_chance, topic=self._turn_text(message)
             )
 
     async def _poke(self, channel: Any, guild_id: int, user_id: int, name: str, situation: str) -> bool:

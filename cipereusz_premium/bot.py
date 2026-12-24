@@ -14,7 +14,7 @@ import discord
 from discord.ext import bridge, commands, tasks
 from dotenv import load_dotenv
 
-from . import seismo, words
+from . import anomaly, seismo, words
 from .archive import Archive
 from .config import BotConfig, load_config
 from .gallery import Gallery
@@ -31,8 +31,11 @@ from .tts import TextToSpeech
 from .voice import VoiceSession
 from .features.common import _now, _now_local
 from .features.analysis import AnalysisMixin
+from .features.anomaly import AnomalyMixin
 from .features.archive import ArchiveMixin
 from .features.chat import ChatMixin
+from .features.cosmos import CosmosMixin
+from .features.double import DoubleMixin
 from .features.ideas import IdeasMixin
 from .features.images import ImagesMixin
 from .features.memes import MemesMixin
@@ -42,9 +45,12 @@ from .features.prophecy import ProphecyMixin
 from .features.radio import RadioMixin
 from .features.report import ReportMixin
 from .features.rhythm import RhythmMixin
+from .features.seance import SeanceMixin
 from .features.seismo import SeismoMixin
 from .features.slang import SlangMixin
+from .features.stats import StatsMixin
 from .features.status import StatusMixin
+from .features.storm import StormMixin
 from .features.tools import ToolsMixin
 from .features.voice import VoiceMixin
 
@@ -64,13 +70,19 @@ class CipekBot(
     ArchiveMixin,
     SlangMixin,
     ProphecyMixin,
+    SeanceMixin,
     RhythmMixin,
     SeismoMixin,
+    CosmosMixin,
+    DoubleMixin,
+    StormMixin,
     AnalysisMixin,
     ImagesMixin,
     MemesMixin,
+    AnomalyMixin,
     PingsMixin,
     ReportMixin,
+    StatsMixin,
     ToolsMixin,
     bridge.Bot,
 ):
@@ -93,6 +105,8 @@ class CipekBot(
         self.config = config
         self.memory = MemoryStore(config.database_path)
         self.gallery = Gallery(self.memory, config.images_dir, config.images_max_bytes)
+        # pomiary obrazkow z ostatniego tygodnia: gildia -> numer obrazka -> wyglad
+        self._looks: dict[int, dict[int, anomaly.Look | None]] = {}
         self._archive_tasks: set[asyncio.Task] = set()
         self._describe_after = 0.0
         self._archive_slots = asyncio.Semaphore(2)
@@ -118,7 +132,7 @@ class CipekBot(
             self.llm.night = NightModel(
                 config.night_llm_url, config.night_llm_model, config.night_hours, _now_local,
                 always_until=config.night_always_until, api_key=config.night_llm_key, wake_mac=config.night_wake_mac, wake_address=config.night_wake_address,
-                think=config.night_think,
+                think=config.night_think, vision_model=config.night_vision_model,
             )
         self.stt = SpeechToText(config, self.llm)
         self.tts = TextToSpeech(config)
@@ -131,9 +145,6 @@ class CipekBot(
         )
         self._history_loaded: set[int] = set()
         self.recent_participants: dict[int, deque[tuple[str, str]]] = defaultdict(lambda: deque(maxlen=64))
-        self.recent_images: dict[int, deque[str]] = defaultdict(
-            lambda: deque(maxlen=self.config.recent_images_max)
-        )
         self.last_activity: dict[int, datetime] = {}
         self.last_proactive: dict[int, datetime] = {}
         self.message_counter: dict[int, int] = defaultdict(int)
@@ -143,6 +154,7 @@ class CipekBot(
         self._kranus_cache_time: datetime | None = None
         self.voice_sessions: dict[int, VoiceSession] = {}
         self._ideas_lock = asyncio.Lock()
+        self._double_lock = asyncio.Lock()
         self.jobs = Jobs()
         self._started_at = time.time()
         self._radio_on: set[int] = set()
@@ -178,10 +190,15 @@ class CipekBot(
         self._register_archive_commands()
         self._register_slang_commands()
         self._register_prophecy_commands()
+        self._register_seance_commands()
         self._register_rhythm_commands()
         self._register_seismo_commands()
+        self._register_cosmos_commands()
+        self._register_double_commands()
+        self._register_storm_commands()
         self._register_analysis_commands()
         self._register_memes_commands()
+        self._register_anomaly_commands()
         self._register_report_commands()
 
     async def setup_hook(self) -> None:
@@ -230,6 +247,7 @@ class CipekBot(
         if self.config.archive_enabled:
             await self._open_store(self.archive)
             start(self.archive_watchdog)
+            start(self.double_watchdog)
             if self.config.seismograph_enabled:
                 start(self.seismo_watchdog)
 
@@ -244,6 +262,7 @@ class CipekBot(
         self.ideas_watchdog.cancel()
         self.archive_watchdog.cancel()
         self.seismo_watchdog.cancel()
+        self.double_watchdog.cancel()
         self.describe_images.cancel()
         for task in self._archive_tasks:
             task.cancel()
@@ -272,9 +291,6 @@ class CipekBot(
                 await asyncio.sleep(_START_RETRY_SECONDS)
 
     async def on_message(self, message: discord.Message) -> None:
-        if message.guild is not None:
-            self._track_images(message)
-
         self._record_turn(message)
         self._schedule_archive(message)
 

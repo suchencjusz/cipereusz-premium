@@ -62,6 +62,8 @@ class ToolContext:
     guild_id: int
     channel_id: int
     target_user_id: int
+    # kanal, na ktory pojdzie odpowiedz: od niego zalezy, co wolno pokazac
+    channel: Any = None
     ping_used: bool = False
     image_url: str = ""
     # obrazki, z ktorych model moze zrobic mema; 0 to obrazek z samej rozmowy
@@ -70,6 +72,7 @@ class ToolContext:
     chat_image_note: str = "obrazek z tej rozmowy"
     # efekt z prosby, gdy model sam zadnego nie poda
     effect: str = "brak"
+    # zalacznik do odpowiedzi: mem albo obrazek z archiwum bez zmian
     meme: tuple[bytes, str] | None = None
     meme_picture_id: int = 0
 

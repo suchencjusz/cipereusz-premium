@@ -115,6 +115,19 @@ class TestNightModel(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await night.ready())
         self.assertIn("OLLAMA_CONTEXT_LENGTH", night.status())
 
+    async def test_missing_vision_model_says_what_to_pull(self) -> None:
+        night, server = self.model(4, think="low", vision_model="qwen3-vl:4b")
+        self.assertTrue(await night.ready())
+        missing = openai.NotFoundError(
+            "model not found", response=httpx.Response(404, request=httpx.Request("POST", "http://x")), body=None
+        )
+        server.answers = [missing]
+        with self.assertRaises(openai.NotFoundError):
+            await night.ask([{"role": "user", "content": "x"}], 50, model=night.vision_model)
+        self.assertTrue(await night.ready())
+        self.assertIn("ollama pull qwen3-vl:4b", night.status())
+        self.assertEqual(night.think, "low")
+
     def test_spent_key_rests_for_an_hour(self) -> None:
         spent = refusal(403, "Key limit exceeded (weekly limit)")
         self.assertEqual((_pause_after(spent), _reason(spent)), (3600.0, "wyczerpany limit klucza"))

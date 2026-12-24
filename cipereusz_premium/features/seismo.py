@@ -6,7 +6,7 @@ import asyncio
 import io
 import logging
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import discord
@@ -20,6 +20,10 @@ log = logging.getLogger(__name__)
 
 # lista trzesien z roku to ponad megabajt, wiec nie przy kazdym /sejsmograf
 _QUAKES_TTL = 1800
+_TOO_LITTLE = (
+    f"za mało historii: potrzebuję co najmniej {seismo.MIN_DAYS} dni archiwum, w których coś się działo. "
+    "starsze wiadomości dociąga admin przez /pobierz"
+)
 
 
 class SeismoMixin:
@@ -76,16 +80,11 @@ class SeismoMixin:
     async def _seismo_reply(self, guild_id: int) -> dict[str, Any]:
         result = await self._seismo_study(guild_id)
         if result is None:
-            return {"content": (
-                f"za mało historii: potrzebuję co najmniej {seismo.MIN_DAYS} dni archiwum, w których coś się działo. "
-                "starsze wiadomości dociąga admin przez /pobierz"
-            )}
+            return {"content": _TOO_LITTLE}
         end = int(time.time() // seismo.SLOT)
         tremors = await self._seismo_tremors(guild_id, result, seismo.SLOTS_PER_DAY)
         quakes = await self._earthquakes()
-        recent = None if quakes is None else [
-            quake for quake in quakes if (end - seismo.SLOTS_PER_DAY) * seismo.SLOT <= quake.at < end * seismo.SLOT
-        ]
+        recent = self._recent_quakes(quakes, end)
         if quakes is None:
             earth = link = "USGS nie odpowiada, spróbuj później"
         else:
@@ -111,6 +110,50 @@ class SeismoMixin:
         embed.set_image(url="attachment://sejsmograf.png")
         embed.set_footer(text=f"skala z {result.days} dni archiwum: 5 zdarza się średnio raz na miesiąc")
         return {"embed": embed, "file": discord.File(io.BytesIO(image), filename="sejsmograf.png")}
+
+    @staticmethod
+    def _recent_quakes(quakes: list[seismo.Quake] | None, end: int) -> list[seismo.Quake] | None:
+        """Trzesienia z doby przed oknem end."""
+        return None if quakes is None else [
+            quake for quake in quakes if (end - seismo.SLOTS_PER_DAY) * seismo.SLOT <= quake.at < end * seismo.SLOT
+        ]
+
+    async def _seismo_facts(self, guild_id: int, channel: Any) -> str:
+        """To samo co /sejsmograf, ale zwyklym tekstem dla modelu."""
+        result = await self._seismo_study(guild_id)
+        if result is None:
+            return _TOO_LITTLE
+        end = int(time.time() // seismo.SLOT)
+
+        def clock(at: float) -> str:
+            return f"{datetime.fromtimestamp(at, _get_local_tz()):%H:%M}"
+
+        def describe(tremor: seismo.Tremor) -> str:
+            source = channel.guild.get_channel_or_thread(tremor.channel_id) or channel
+            visible = self._can_show_from(tremor.channel_id, channel)
+            return (
+                f"magnituda {seismo.number(tremor.magnitude)} o {clock(tremor.at)}, "
+                f"epicentrum {f'#{source.name}' if visible else 'kanał prywatny'}, "
+                f"wiadomości w 10 minut: {tremor.messages}, norma o tej porze: {seismo.number(tremor.norm)}"
+            )
+
+        tremors = await self._seismo_tremors(guild_id, result, seismo.SLOTS_PER_DAY)
+        strongest = sorted(tremors, key=lambda tremor: tremor.magnitude, reverse=True)[:3]
+        lines = [
+            "wstrząs = nagle dużo więcej wiadomości niż zwykle o tej godzinie, magnituda 5 zdarza się raz na miesiąc",
+            f"wstrząsy czatu z ostatniej doby: {len(tremors)}",
+            *(f"- {describe(tremor)}" for tremor in strongest),
+        ]
+        recent = self._recent_quakes(await self._earthquakes(), end)
+        if recent is None:
+            lines.append("Ziemia: USGS nie odpowiada")
+        else:
+            lines.append(f"Ziemia z ostatniej doby, trzęsień od 4,5: {len(recent)}")
+            if recent:
+                top = max(recent, key=lambda quake: quake.magnitude)
+                lines.append(f"- najsilniejsze {seismo.number(top.magnitude)} o {clock(top.at)}, {top.place}")
+        lines.append("wykres jest pod komendą /sejsmograf")
+        return "\n".join(lines)
 
     @staticmethod
     def _tremor_text(tremor: seismo.Tremor) -> str:

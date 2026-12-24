@@ -62,7 +62,6 @@ class BotConfig:
     random_channel_id: int
     image_reply_chance: float
     random_image_chance: float
-    recent_images_max: int
     max_image_bytes: int
     memes_enabled: bool
     meme_reply_chance: float
@@ -97,6 +96,7 @@ class BotConfig:
     scribe_enabled: bool
     night_llm_url: str
     night_llm_model: str
+    night_vision_model: str
     night_llm_key: str
     night_hours: tuple[int, int] | None
     night_always_until: datetime | None
@@ -124,8 +124,6 @@ def load_config() -> BotConfig:
     image_reply_chance = max(0.0, min(1.0, image_reply_chance))
     random_image_chance = float(os.getenv("RANDOM_IMAGE_CHANCE", "0.2"))
     random_image_chance = max(0.0, min(1.0, random_image_chance))
-    recent_images_max = int(os.getenv("RECENT_IMAGES_MAX", "80"))
-    recent_images_max = max(10, min(400, recent_images_max))
     max_image_bytes = int(os.getenv("MAX_IMAGE_BYTES", "6291456"))
     max_image_bytes = max(1048576, min(15728640, max_image_bytes))
 
@@ -193,7 +191,6 @@ def load_config() -> BotConfig:
         random_channel_id=random_channel_id,
         image_reply_chance=image_reply_chance,
         random_image_chance=random_image_chance,
-        recent_images_max=recent_images_max,
         max_image_bytes=max_image_bytes,
         memes_enabled=_env_bool("MEMES_ENABLED", True),
         meme_reply_chance=max(0.0, min(1.0, float(os.getenv("MEME_REPLY_CHANCE", "0.1")))),
@@ -227,6 +224,7 @@ def load_config() -> BotConfig:
         scribe_enabled=_env_bool("SCRIBE_ENABLED", True),
         night_llm_url=os.getenv("NIGHT_LLM_URL", "").strip(),
         night_llm_model=os.getenv("NIGHT_LLM_MODEL", "").strip(),
+        night_vision_model=os.getenv("NIGHT_VISION_MODEL", "").strip(),
         night_llm_key=os.getenv("NIGHT_LLM_KEY", "").strip(),
         night_hours=parse_hours(os.getenv("NIGHT_HOURS", "3-9")),
         night_always_until=parse_until(os.getenv("NIGHT_ALWAYS_UNTIL", "")),

@@ -160,7 +160,6 @@ class PingsMixin:
 
         image_sent = await self._maybe_send_image_message(
             resolved_channel,
-            guild.id,
             chance=self.config.random_image_chance,
             ping_user_id=target_record.user_id,
         )

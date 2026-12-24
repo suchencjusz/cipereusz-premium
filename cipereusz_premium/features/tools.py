@@ -1,4 +1,4 @@
-"""Narzedzia, ktorych model moze uzyc w rozmowie: oznaczenie, obrazek i mem."""
+"""Narzedzia, ktorych model moze uzyc w rozmowie: oznaczenie, obrazek, mem i dane z archiwum czatu."""
 
 from __future__ import annotations
 
@@ -6,6 +6,8 @@ from typing import Any
 
 from ..memes import ANIMATIONS, DEFAULT_FONT, EFFECTS, FONTS
 from .common import _EFFECT_LIST, _FONT_LIST, _tool_context
+
+_ARCHIVE_OFF = "archiwum czatu jest wyłączone, więc nie ma z czego policzyć"
 
 
 class ToolsMixin:
@@ -28,17 +30,73 @@ class ToolsMixin:
             return "ok, oznaczenie doklei sie samo, teraz napisz tekst"
 
         @self.tools.register(
+            name="statystyki_czatu",
+            description=(
+                "statystyki TEGO czatu z archiwum: kto ile pisze, o ktorej godzinie, jak czesto pada slowo. "
+                "pytania o ludzi stad sprawdzaj tutaj, nie w internecie"
+            ),
+            trigger=(
+                r"\b(?:statyst|kto\s+(?:\w+\s+){0,3}(?:pisze|pisal|napisal|spam|gada)|(?:naj)*aktywn"
+                r"|najwiecej\s+(?:\w+\s+){0,2}(?:pisz|spam|gada|wiadomosci)"
+                r"|ile\s+(?:\w+\s+){0,3}(?:pisz|pisal|napisa|wiadomosci|pada|padl)"
+                r"|(?:jak czesto|ile razy)\s+(?:\w+\s+){0,4}(?:pisz|napisa|mowi|uzyw|slow))"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "co": {"type": "string", "enum": ["ludzie", "godziny", "slowo"]},
+                    "slowo": {"type": "string", "description": "jedno slowo, tylko dla co=slowo"},
+                    "osoba": {"type": "string", "description": "nick, gdy pytanie jest o jedna osobe; o siebie pyta rozmowca"},
+                    "dni": {"type": "integer", "description": "ile ostatnich dni, 1 to dzisiaj, 0 to cale archiwum"},
+                },
+                "required": ["co"],
+                "additionalProperties": False,
+            },
+        )
+        async def statystyki_czatu(args: dict[str, Any]) -> str:
+            context = _tool_context.get()
+            if context is None or getattr(context.channel, "guild", None) is None:
+                return "to dziala tylko na serwerze"
+            if not self.archive.is_open:
+                return _ARCHIVE_OFF
+            try:
+                days = int(args.get("dni") or 0)
+            except (TypeError, ValueError):
+                days = 0
+            return await self._chat_stats(
+                context.guild_id, context.channel, str(args.get("co", "ludzie")),
+                word=str(args.get("slowo") or ""), person=str(args.get("osoba") or ""), days=days,
+            )
+
+        @self.tools.register(
+            name="sejsmograf",
+            description="wstrzasy tego czatu z ostatniej doby (nagle wybuchy pisania) i prawdziwe trzesienia ziemi",
+            trigger=r"\b(?:sejsmo|wstrzas|trzesien|epicentr|magnitud)",
+        )
+        async def sejsmograf(_args: dict[str, Any]) -> str:
+            context = _tool_context.get()
+            if context is None or getattr(context.channel, "guild", None) is None:
+                return "to dziala tylko na serwerze"
+            if not self.archive.is_open:
+                return _ARCHIVE_OFF
+            return await self._seismo_facts(context.guild_id, context.channel)
+
+        @self.tools.register(
             name="send_image",
-            description="dolacza gif albo obrazek do twojej odpowiedzi, tekst odpowiedzi jest wtedy podpisem",
+            description=(
+                "dolacza obrazek wrzucony kiedys na serwer albo losowy gif do twojej odpowiedzi, "
+                "tekst odpowiedzi jest wtedy podpisem"
+            ),
             trigger=r"\b(?:gif|obraz|zdjec|fotk|foto|mem(?:a|y|em|ow)?\b|wrzuc|wyslij)",
             parameters={
                 "type": "object",
                 "properties": {
                     "source": {
                         "type": "string",
-                        "enum": ["auto", "kranus", "recent", "url"],
-                        "description": "Where to get the image",
+                        "enum": ["archiwum", "kranus", "url"],
+                        "description": "archiwum = obrazki z tego serwera (domyslnie), kranus = losowy gif",
                     },
+                    "topic": {"type": "string", "description": "kto albo co ma byc na obrazku z archiwum"},
                     "url": {"type": "string", "description": "Direct image URL when source=url"},
                 },
                 "additionalProperties": False,
@@ -49,15 +107,20 @@ class ToolsMixin:
             if context is None:
                 return "no_context"
 
-            source = str(args.get("source", "auto")).strip().lower() or "auto"
+            source = str(args.get("source", "")).strip().lower() or "archiwum"
             if source == "url":
                 url = str(args.get("url", "")).strip()
                 if not self._is_image_url(url):
                     return "bad_url"
             else:
-                url = await self._pick_image_url(context.guild_id, source=source)
-                if not url and source == "recent":
-                    url = await self._pick_image_url(context.guild_id, source="kranus")
+                found = None
+                if source != "kranus":
+                    found = await self._archive_file(context.channel, str(args.get("topic", "")))
+                if found is not None:
+                    picture, context.meme = found
+                    context.meme_picture_id = picture.id
+                    return f"ok, doklei sie sam ten obrazek: {picture.about}. teraz napisz krotki podpis"
+                url = await self._pick_image_url()
 
             if not url:
                 return "nie ma zadnego obrazka i nic sie nie wysle, powiedz to wprost"

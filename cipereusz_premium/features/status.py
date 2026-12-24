@@ -31,8 +31,10 @@ from .common import _now, _now_local
 log = logging.getLogger(__name__)
 
 _HELP_GROUPS = (
-    ("rozmowa i pamięć", ("pomoc", "pamiec", "tryb", "raport", "radio", "sponsor", "dolacz", "wyjdz")),
-    ("archiwum i słowa", ("kod", "slownik", "cmentarz", "gramatyka", "rytm", "detonator", "sejsmograf")),
+    ("rozmowa i pamięć", ("pomoc", "pamiec", "tryb", "raport", "radio", "fraktal", "sponsor", "dolacz", "wyjdz")),
+    ("archiwum i słowa", (
+        "kod", "duch", "slownik", "cmentarz", "gramatyka", "rytm", "detonator", "sejsmograf", "kosmos", "sobowtor",
+    )),
     ("stan bota", ("status", "mysli", "api")),
     ("obrazki", ("anomalia",)),
     ("admin", (
@@ -315,6 +317,7 @@ class StatusMixin:
             ("pomysły", self.ideas_watchdog, config.ideas_enabled),
             ("archiwum i nocne zadania", self.archive_watchdog, config.archive_enabled),
             ("sejsmograf", self.seismo_watchdog, config.archive_enabled and config.seismograph_enabled),
+            ("sobowtór", self.double_watchdog, config.archive_enabled),
             ("opisy obrazków", self.describe_images, config.memes_enabled),
         ]
 

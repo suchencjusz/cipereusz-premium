@@ -33,6 +33,7 @@ from .features.common import _now, _now_local
 from .features.analysis import AnalysisMixin
 from .features.archive import ArchiveMixin
 from .features.chat import ChatMixin
+from .features.double import DoubleMixin
 from .features.ideas import IdeasMixin
 from .features.images import ImagesMixin
 from .features.memes import MemesMixin
@@ -66,6 +67,7 @@ class CipekBot(
     ProphecyMixin,
     RhythmMixin,
     SeismoMixin,
+    DoubleMixin,
     AnalysisMixin,
     ImagesMixin,
     MemesMixin,
@@ -143,6 +145,7 @@ class CipekBot(
         self._kranus_cache_time: datetime | None = None
         self.voice_sessions: dict[int, VoiceSession] = {}
         self._ideas_lock = asyncio.Lock()
+        self._double_lock = asyncio.Lock()
         self.jobs = Jobs()
         self._started_at = time.time()
         self._radio_on: set[int] = set()
@@ -180,6 +183,7 @@ class CipekBot(
         self._register_prophecy_commands()
         self._register_rhythm_commands()
         self._register_seismo_commands()
+        self._register_double_commands()
         self._register_analysis_commands()
         self._register_memes_commands()
         self._register_report_commands()
@@ -230,6 +234,7 @@ class CipekBot(
         if self.config.archive_enabled:
             await self._open_store(self.archive)
             start(self.archive_watchdog)
+            start(self.double_watchdog)
             if self.config.seismograph_enabled:
                 start(self.seismo_watchdog)
 
@@ -244,6 +249,7 @@ class CipekBot(
         self.ideas_watchdog.cancel()
         self.archive_watchdog.cancel()
         self.seismo_watchdog.cancel()
+        self.double_watchdog.cancel()
         self.describe_images.cancel()
         for task in self._archive_tasks:
             task.cancel()

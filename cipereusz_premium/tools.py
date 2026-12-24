@@ -20,7 +20,13 @@ log = logging.getLogger(__name__)
 ToolCallable = Callable[[dict[str, Any]], Any | Awaitable[Any]]
 
 
+class _CoinLimit(Exception):
+    """Coingecko odmowil, bo pytan bylo za duzo."""
+
+
 class _TableParser(HTMLParser):
+    """Wiersze tabel z komorek <td>; naglowki <th> pomija."""
+
     def __init__(self) -> None:
         super().__init__()
         self._in_table = False
@@ -38,12 +44,12 @@ class _TableParser(HTMLParser):
         elif tag == "tr" and self._in_table:
             self._in_row = True
             self._current_row = []
-        elif tag in {"td", "th"} and self._in_row:
+        elif tag == "td" and self._in_row:
             self._in_cell = True
             self._current_cell = []
 
     def handle_endtag(self, tag: str) -> None:
-        if tag in {"td", "th"} and self._in_cell:
+        if tag == "td" and self._in_cell:
             text = html.unescape("".join(self._current_cell))
             text = re.sub(r"\s+", " ", text).strip()
             self._current_row.append(text)
@@ -62,9 +68,15 @@ class _TableParser(HTMLParser):
             self._current_cell.append(data)
 
 
-def _fetch_url(url: str, timeout: int = 10) -> str:
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Linux; Android 7.1.2; TX2) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/77.0.3865.73 Safari/537.36"})
-    
+_BROWSER = (
+    "Mozilla/5.0 (Linux; Android 7.1.2; TX2) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/77.0.3865.73 Safari/537.36"
+)
+
+
+def _fetch_url(url: str, timeout: int = 10, user_agent: str = _BROWSER) -> str:
+    req = urllib.request.Request(url, headers={"User-Agent": user_agent})
+
     with urllib.request.urlopen(req, timeout=timeout) as response:
         return response.read().decode("utf-8", errors="ignore")
 
@@ -79,6 +91,32 @@ def _parse_first_table_rows(html_text: str) -> list[list[str]]:
 
 def _limit_rows(rows: list[list[str]], limit: int) -> list[list[str]]:
     return rows[: max(1, limit)]
+
+
+def _match_text(row: list[str]) -> str:
+    return f"{row[0]}, {row[2].replace(' ,', ',')}, wygrał: {row[3].replace(' ,', ',') or 'remis'}"
+
+
+def _player_stats(rows: list[list[str]], wanted: str) -> str:
+    """Bilans gracza ze wszystkich meczow; wystarczy fragment nicku, jesli pasuje do jednej osoby."""
+    results = [
+        (re.split(r"\s*,\s*|\s+vs\s+", row[2]), re.split(r"\s*,\s*", row[3])) for row in rows if len(row) >= 4
+    ]
+    names = sorted({name for players, _ in results for name in players})
+    found = [name for name in names if fold(name) == fold(wanted)]
+    found = found or [name for name in names if fold(wanted) in fold(name)]
+    if not found:
+        return f"nie ma gracza {wanted}"
+    if len(found) > 1:
+        return f"ktory gracz: {', '.join(found[:10])}"
+    player = found[0]
+    played = [(players, winners) for players, winners in results if player in players]
+    wins = sum(player in winners for _, winners in played)
+    draws = sum(not set(winners) & set(players) for players, winners in played)
+    return (
+        f"gracz {player}, mecze: {len(played)}, wygrane: {wins}, "
+        f"przegrane: {len(played) - wins - draws}, remisy: {draws}"
+    )
 
 
 class ToolRegistry:
@@ -265,7 +303,7 @@ def create_default_tools() -> ToolRegistry:
         parameters={
             "type": "object",
             "properties": {
-                "location": {"type": "string", "description": "miasto, domyslnie Katowice"},
+                "location": {"type": "string", "description": "miasto w mianowniku, domyslnie Katowice"},
             },
             "additionalProperties": False,
         },
@@ -273,16 +311,21 @@ def create_default_tools() -> ToolRegistry:
     async def get_weather(args: dict[str, Any]) -> str:
         location = str(args.get("location", "Katowice")).strip() or "Katowice"
 
-        fmt = str(args.get("format", "3")).strip() or "3"
-        url = f"https://wttr.in/{urllib.parse.quote(location)}?format={urllib.parse.quote(fmt)}"
-        
+        fmt = urllib.parse.quote("%l: %C, %t, odczuwalna %f, wiatr %w, opady %p")
+        url = f"https://wttr.in/{urllib.parse.quote(location)}?m&lang=pl&format={fmt}"
+
         try:
-            text = await asyncio.to_thread(_fetch_url, url, 10)
+            # przegladarce wttr.in odsyla cala strone, curlowi sam tekst
+            text = await asyncio.to_thread(_fetch_url, url, 10, user_agent="curl/8.5.0")
         except Exception:
             return "blad pogody"
-        
+
+        if text.lstrip().startswith("<"):
+            log.warning("pogoda: wttr.in odeslal strone zamiast tekstu")
+            return "blad pogody"
+
         text = re.sub(r"\s+", " ", text).strip()
-        
+
         return text[:240]
 
     @registry.register(
@@ -294,7 +337,7 @@ def create_default_tools() -> ToolRegistry:
             "properties": {
                 "coin_id": {
                     "type": "string",
-                    "description": "pelna nazwa, np. bitcoin",
+                    "description": "nazwa albo symbol, np. bitcoin, BTC",
                 }
             },
             "additionalProperties": False,
@@ -306,28 +349,27 @@ def create_default_tools() -> ToolRegistry:
         def _fetch() -> str:
             import requests
 
-            url = f"https://api.coingecko.com/api/v3/simple/price?ids={coin_id}&vs_currencies=usd,pln"
-            
+            def get(path: str, **params: str) -> Any:
+                response = requests.get(f"https://api.coingecko.com/api/v3/{path}", params=params, timeout=5)
+                if response.status_code == 429:
+                    raise _CoinLimit
+                if response.status_code != 200:
+                    raise ValueError(f"status {response.status_code}")
+                return response.json()
+
             try:
-                response = requests.get(url, timeout=5)
-            except Exception:
-                return "blad polaczenia z rynkiem krypto"
-
-            if response.status_code == 200:
-                try:
-                    dane = response.json()
-                except Exception:
-                    return "blad danych z krypto"
-                if coin_id in dane and isinstance(dane[coin_id], dict):
-                    cena_usd = dane[coin_id].get("usd")
-                    cena_pln = dane[coin_id].get("pln")
-                    return f"aktualna cena {coin_id}: {cena_usd} usd {cena_pln} pln"
-                return f"nie znalazlem krypto o nazwie {coin_id}"
-
-            if response.status_code == 429:
+                # cennik zna tylko id, a wyszukiwarka takze symbole i nazwy, od najwiekszej waluty
+                coins = get("search", query=coin_id)["coins"]
+                if not coins:
+                    return f"nie znalazlem krypto o nazwie {coin_id}"
+                coin = coins[0]
+                price = get("simple/price", ids=coin["id"], vs_currencies="usd,pln")[coin["id"]]
+                return f"aktualna cena {coin['name']}: {price['usd']} usd {price['pln']} pln"
+            except _CoinLimit:
                 return "limit zapytan do api osiagniety sprobuj za minute"
-
-            return f"blad serwera krypto {response.status_code}"
+            except Exception:
+                log.warning("krypto: coingecko nie odpowiada", exc_info=True)
+                return "blad polaczenia z rynkiem krypto"
 
         return await asyncio.to_thread(_fetch)
 
@@ -369,7 +411,7 @@ def create_default_tools() -> ToolRegistry:
                 rows = _parse_first_table_rows(html_text)
                 rows = _limit_rows(rows, limit)
                 return "dzisiaj: " + " | ".join(
-                    f"{row[0]} {row[2]} winner {row[3]}" for row in rows if len(row) >= 4
+                    _match_text(row) for row in rows if len(row) >= 4
                 )
 
             if scope == "matches":
@@ -377,7 +419,7 @@ def create_default_tools() -> ToolRegistry:
                 rows = _parse_first_table_rows(html_text)
                 rows = _limit_rows(rows, limit)
                 return "mecze: " + " | ".join(
-                    f"{row[0]} {row[2]} winner {row[3]}" for row in rows if len(row) >= 4
+                    _match_text(row) for row in rows if len(row) >= 4
                 )
 
             if scope == "ranking":
@@ -385,7 +427,7 @@ def create_default_tools() -> ToolRegistry:
                 rows = _parse_first_table_rows(html_text)
                 rows = _limit_rows(rows, limit)
                 return "ranking: " + " | ".join(
-                    f"{row[0]} {row[1]} w:{row[2]} l:{row[3]} win%:{row[4]}" for row in rows if len(row) >= 5
+                    f"{row[0]}. {row[1]}, mecze: {row[2]}, wygrane: {row[3]} ({row[4]})" for row in rows if len(row) >= 5
                 )
 
             if scope == "players":
@@ -398,26 +440,8 @@ def create_default_tools() -> ToolRegistry:
                 player = str(args.get("player", "")).strip()
                 if not player:
                     return "brak gracza"
-                html_text = _fetch_url(f"{base}/matches")
-                rows = _parse_first_table_rows(html_text)
-                wins = 0
-                losses = 0
-                seen = 0
-                for row in rows:
-                    if len(row) < 4:
-                        continue
-                    players = row[2]
-                    winner = row[3]
-                    if player.lower() not in players.lower():
-                        continue
-                    seen += 1
-                    if player.lower() in winner.lower():
-                        wins += 1
-                    else:
-                        losses += 1
-                    if seen >= limit:
-                        break
-                return f"gracz {player} ostatnie {seen} w:{wins} l:{losses}"
+                rows = _parse_first_table_rows(_fetch_url(f"{base}/matches"))
+                return _player_stats(rows, player)
         except urllib.error.URLError:
             return "blad pobierania"
 
@@ -448,12 +472,7 @@ def create_default_tools() -> ToolRegistry:
         limit = max(1, min(10, limit))
 
         def _do_lookup() -> str:
-            headers = {
-                "User-Agent": (
-                    "Mozilla/5.0 (Linux; Android 7.1.2; TX2) AppleWebKit/537.36 "
-                    "(KHTML, like Gecko) Chrome/77.0.3865.73 Safari/537.36"
-                )
-            }
+            headers = {"User-Agent": _BROWSER}
 
             def _get_json(url: str, timeout: int = 8) -> Any:
                 req = urllib.request.Request(url, headers=headers)

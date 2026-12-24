@@ -44,6 +44,7 @@ from .features.report import ReportMixin
 from .features.rhythm import RhythmMixin
 from .features.seismo import SeismoMixin
 from .features.slang import SlangMixin
+from .features.stats import StatsMixin
 from .features.status import StatusMixin
 from .features.tools import ToolsMixin
 from .features.voice import VoiceMixin
@@ -71,6 +72,7 @@ class CipekBot(
     MemesMixin,
     PingsMixin,
     ReportMixin,
+    StatsMixin,
     ToolsMixin,
     bridge.Bot,
 ):

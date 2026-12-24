@@ -131,18 +131,22 @@ class MemesMixin:
         except Exception:
             log.exception("obrazki: opisywanie nieudane")
 
+    @classmethod
+    def _can_show(cls, picture: Picture, channel: Any) -> bool:
+        return cls._can_show_from(picture.channel_id, channel, picture.nsfw)
+
     @staticmethod
-    def _can_show(picture: Picture, channel: Any) -> bool:
-        """Obrazek z kanalu nsfw idzie tylko na nsfw, a z prywatnego tylko tam, gdzie wszyscy go widza."""
+    def _can_show_from(channel_id: int, channel: Any, nsfw: bool = False) -> bool:
+        """Rzecz z kanalu nsfw idzie tylko na nsfw, a z prywatnego tylko tam, gdzie wszyscy go widza."""
         def is_nsfw(place: Any) -> bool:
             return bool(place.is_nsfw()) if hasattr(place, "is_nsfw") else False
 
-        if picture.channel_id == channel.id:
+        if channel_id == channel.id:
             return True
-        source = channel.guild.get_channel_or_thread(picture.channel_id)
+        source = channel.guild.get_channel_or_thread(channel_id)
         if source is None or source.type == discord.ChannelType.private_thread:
             return False
-        if (picture.nsfw or is_nsfw(source)) and not is_nsfw(channel):
+        if (nsfw or is_nsfw(source)) and not is_nsfw(channel):
             return False
         # role i osoby z wlasnymi uprawnieniami na ktoryms z tych kanalow (watek ma je po rodzicu)
         viewers = list(channel.guild.roles)

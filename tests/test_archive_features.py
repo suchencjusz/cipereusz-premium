@@ -333,6 +333,16 @@ class TestBotArchive(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(self.requests), 2)
             self.assertEqual([rule["examples"][0] for rule in saved], ["hrabiaex"])
 
+    def test_help_lists_every_command_with_description(self) -> None:
+        from cipereusz_premium.bot import _HELP_GROUPS
+
+        listed = [name for _, names in _HELP_GROUPS for name in names]
+        self.assertEqual(sorted(listed), sorted(command.name for command in self.bot.commands))
+        for name in listed:
+            help_text = self.bot.get_command(name).help or ""
+            self.assertTrue(help_text, name)
+            self.assertLessEqual(len(help_text), 100, name)
+
     async def test_forget_command_path_clears_archive(self) -> None:
         await self.bot.archive.add([row(1, ZENOBI, 1, "a"), row(2, KLAKSON, 2, "b")])
         self.assertEqual(await self.bot.archive.forget_user(ZENOBI.id), 1)

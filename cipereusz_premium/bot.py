@@ -163,6 +163,13 @@ _FONT_LIST = ", ".join(f"{name} ({mood})" for name, (_file, mood) in FONTS.items
 
 
 _RADIO_MAX_TOKENS = 1100
+_HELP_GROUPS = (
+    ("rozmowa i pamięć", ("pomoc", "pamiec", "tryb", "raport", "radio", "sponsor", "dolacz", "wyjdz", "api")),
+    ("archiwum i słowa", ("kod", "slownik", "cmentarz", "gramatyka", "rytm", "detonator")),
+    ("admin", (
+        "pobierz", "noc", "zapomnij", "uczsie", "zbierzobrazki", "nawiedz", "pomysly", "wymysl", "teczka", "dbtest", "eksport",
+    )),
+)
 _GRAMMAR_SHOWN = 10
 _JUDGE_PROMPT = """
 Jesteś językoznawcą. Program szukał w czacie grupy znajomych słów przekręcanych zawsze tak samo i znalazł reguły.
@@ -329,14 +336,21 @@ class CipekBot(bridge.Bot):
     def _register_commands(self) -> None:
         @self.bridge_command(name="pomoc", aliases=["komendy", "help"])
         async def pomoc(ctx: bridge.BridgeContext) -> None:
+            """lista komend z krotkim opisem kazdej"""
             embed = discord.Embed(title="komendy", color=discord.Color.dark_teal())
-            embed.add_field(name="info", value="/pomoc /pamiec [@ktos] /zapomnij (admin) /teczka /api /tryb [nowy] (zmienia admin) /dbtest /uczsie /zbierzobrazki /dolacz /wyjdz /radio /sponsor /nawiedz (admin) /pomysly /wymysl (admin) /noc (admin) /eksport /raport", inline=False)
-            embed.add_field(name="archiwum", value="/pobierz (admin) /kod /slownik /cmentarz /gramatyka /rytm /detonator", inline=False)
+            for group, names in _HELP_GROUPS:
+                lines = []
+                for name in names:
+                    command = self.get_command(name)
+                    about = (command.help or "").removeprefix("(admin) ") if command is not None else ""
+                    lines.append(f"**/{name}** {about}".strip())
+                embed.add_field(name=group, value="\n".join(lines)[:1024], inline=False)
             embed.set_footer(text="dziala tez z prefiksem !")
             await ctx.respond(embed=embed)
 
         @self.bridge_command(name="teczka", aliases=["db", "baza"])
         async def teczka(ctx: bridge.BridgeContext) -> None:
+            """(admin) ile bot ma profili, wspomnien i obrazkow"""
             if ctx.author.id != self.config.admin_user_id:
                 await ctx.respond("nie dla ciebie", ephemeral=True)
                 return
@@ -392,6 +406,7 @@ class CipekBot(bridge.Bot):
 
         @self.bridge_command(name="dbtest", aliases=["bazatest", "testdb"])
         async def dbtest(ctx: bridge.BridgeContext) -> None:
+            """(admin) sprawdza, czy baza danych dziala"""
             if ctx.author.id != self.config.admin_user_id:
                 await ctx.respond("nie dla ciebie", ephemeral=True)
                 return
@@ -407,6 +422,7 @@ class CipekBot(bridge.Bot):
 
         @self.bridge_command(name="uczsie", aliases=["learn", "historia"])
         async def uczsie(ctx: bridge.BridgeContext) -> None:
+            """(admin) uczy pamiec bota z 1000 ostatnich wiadomosci tego kanalu"""
             if ctx.author.id != self.config.admin_user_id:
                 await ctx.respond("nie dla ciebie", ephemeral=True)
                 return
@@ -457,6 +473,7 @@ class CipekBot(bridge.Bot):
 
         @self.bridge_command(name="dolacz", aliases=["join", "wejdz"])
         async def dolacz(ctx: bridge.BridgeContext) -> None:
+            """bot wchodzi na twoj kanal glosowy i slucha"""
             if not self.config.voice_enabled:
                 await ctx.respond("funkcja glosu jest wylaczona")
                 return
@@ -495,6 +512,7 @@ class CipekBot(bridge.Bot):
 
         @self.bridge_command(name="wyjdz", aliases=["leave", "rozlacz"])
         async def wyjdz(ctx: bridge.BridgeContext) -> None:
+            """bot wychodzi z kanalu glosowego"""
             if ctx.guild is None:
                 return
 
@@ -573,6 +591,7 @@ class CipekBot(bridge.Bot):
 
         @self.bridge_command(name="api", aliases=["apiinfo", "requests"])
         async def api(ctx: bridge.BridgeContext) -> None:
+            """stan modeli i ile zapytan poszlo od startu"""
             stats = self.llm.stats
             await ctx.defer()
             spending = await self.llm.openrouter_spending()
@@ -626,6 +645,7 @@ class CipekBot(bridge.Bot):
 
         @self.bridge_command(name="eksport", aliases=["export", "backup"])
         async def eksport(ctx: bridge.BridgeContext) -> None:
+            """(admin) kopia zapasowa bazy w pliku zip"""
             if ctx.author.id != self.config.admin_user_id:
                 await ctx.respond("nie dla ciebie", ephemeral=True)
                 return
@@ -714,7 +734,7 @@ class CipekBot(bridge.Bot):
         @bridge.bridge_option("slowo1", str, description="slowo, ktore szukam co k-ta litere")
         @bridge.bridge_option("slowo2", str, description="slowo, ktore ma sie z nim skrzyzowac")
         async def kod(ctx: bridge.BridgeContext, slowo1: str, slowo2: str) -> None:
-            """szuka ukrytej przepowiedni w waszym czacie, jak w kodzie biblii"""
+            """szuka twoich dwoch slow ukrytych co k-ta litere w czacie (zabawa, czysty przypadek)"""
             if ctx.guild is None or not self.archive.is_open:
                 await ctx.respond("to dziala tylko na serwerze z archiwum", ephemeral=True)
                 return
@@ -764,7 +784,7 @@ class CipekBot(bridge.Bot):
 
         @self.bridge_command(name="rytm")
         async def rytm(ctx: bridge.BridgeContext) -> None:
-            """pory, o ktorych co tydzien cos sie tu dzieje"""
+            """pory, o ktorych co tydzien cos sie tu dzieje; zauwaze, gdy taka minie bez niczego"""
             if ctx.guild is None or not self.archive.is_open:
                 await ctx.respond("to dziala tylko na serwerze z archiwum", ephemeral=True)
                 return
@@ -778,7 +798,7 @@ class CipekBot(bridge.Bot):
 
         @self.bridge_command(name="detonator")
         async def detonator(ctx: bridge.BridgeContext) -> None:
-            """ktore zaczepki bota naprawde budza serwer"""
+            """ktore zaczepki bota (mem, obrazek, zaczepka, pytanie) naprawde budza serwer"""
             if ctx.guild is None or not self.archive.is_open:
                 await ctx.respond("to dziala tylko na serwerze z archiwum", ephemeral=True)
                 return

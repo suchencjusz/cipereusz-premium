@@ -14,7 +14,7 @@ import discord
 from discord.ext import bridge, commands, tasks
 from dotenv import load_dotenv
 
-from . import seismo, words
+from . import anomaly, seismo, words
 from .archive import Archive
 from .config import BotConfig, load_config
 from .gallery import Gallery
@@ -31,6 +31,7 @@ from .tts import TextToSpeech
 from .voice import VoiceSession
 from .features.common import _now, _now_local
 from .features.analysis import AnalysisMixin
+from .features.anomaly import AnomalyMixin
 from .features.archive import ArchiveMixin
 from .features.chat import ChatMixin
 from .features.cosmos import CosmosMixin
@@ -77,6 +78,7 @@ class CipekBot(
     AnalysisMixin,
     ImagesMixin,
     MemesMixin,
+    AnomalyMixin,
     PingsMixin,
     ReportMixin,
     ToolsMixin,
@@ -101,6 +103,8 @@ class CipekBot(
         self.config = config
         self.memory = MemoryStore(config.database_path)
         self.gallery = Gallery(self.memory, config.images_dir, config.images_max_bytes)
+        # pomiary obrazkow z ostatniego tygodnia: gildia -> numer obrazka -> wyglad
+        self._looks: dict[int, dict[int, anomaly.Look | None]] = {}
         self._archive_tasks: set[asyncio.Task] = set()
         self._describe_after = 0.0
         self._archive_slots = asyncio.Semaphore(2)
@@ -195,6 +199,7 @@ class CipekBot(
         self._register_storm_commands()
         self._register_analysis_commands()
         self._register_memes_commands()
+        self._register_anomaly_commands()
         self._register_report_commands()
 
     async def setup_hook(self) -> None:

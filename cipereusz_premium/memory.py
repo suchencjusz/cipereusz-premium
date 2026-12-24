@@ -341,6 +341,13 @@ class MemoryStore:
             )
             await self._db.commit()
 
+    async def all_names(self) -> list[str]:
+        """Nicki i ksywki wszystkich znanych osob."""
+        names: list[str] = []
+        for profile in map(self._to_profile, await self._fetchall("SELECT * FROM user_profiles")):
+            names += [profile.name, *profile.aliases]
+        return names
+
     async def find_people(self, text: str) -> list[str]:
         """Id osob, ktorych nick albo ksywka pada w tekscie."""
         folded = fold(text)

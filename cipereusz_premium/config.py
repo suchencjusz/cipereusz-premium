@@ -81,6 +81,13 @@ class BotConfig:
     haunt_enabled: bool
     haunt_min_days: float
     ideas_enabled: bool
+    archive_enabled: bool
+    archive_path: str
+    tape_enabled: bool
+    detonator_enabled: bool
+    rhythm_enabled: bool
+    prophecy_days: float
+    scribe_enabled: bool
     memory_pending_cap: int
     log_level: str
     log_file: str
@@ -131,6 +138,10 @@ def load_config() -> BotConfig:
 
     images_dir = os.getenv("IMAGES_DIR", "").strip() or os.path.join(
         os.path.dirname(database_path) or ".", "obrazki"
+    )
+
+    archive_path = os.getenv("ARCHIVE_PATH", "").strip() or os.path.join(
+        os.path.dirname(database_path) or ".", "archiwum.sqlite3"
     )
 
     memory_pending_cap = int(os.getenv("MEMORY_PENDING_CAP", "300"))
@@ -202,6 +213,13 @@ def load_config() -> BotConfig:
         voice_tts_model_dir=os.path.join(os.path.dirname(database_path) or ".", "piper"),
         haunt_enabled=_env_bool("HAUNT_ENABLED", True),
         ideas_enabled=_env_bool("IDEAS_ENABLED", True),
+        archive_enabled=_env_bool("ARCHIVE_ENABLED", True),
+        archive_path=archive_path,
+        tape_enabled=_env_bool("TAPE_ENABLED", True),
+        detonator_enabled=_env_bool("DETONATOR_ENABLED", True),
+        rhythm_enabled=_env_bool("RHYTHM_ENABLED", True),
+        prophecy_days=max(0.0, float(os.getenv("PROPHECY_DAYS", "7"))),
+        scribe_enabled=_env_bool("SCRIBE_ENABLED", True),
         haunt_min_days=max(0.5, float(os.getenv("HAUNT_MIN_DAYS", "3"))),
         memory_pending_cap=memory_pending_cap,
         log_level=log_level,

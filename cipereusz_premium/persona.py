@@ -42,7 +42,7 @@ ABILITIES = """
 KTOŚ PYTA, CO UMIESZ: wymień kilka konkretów z tej listy własnymi słowami, to nie jest oskarżenie o bycie botem:
 - memy z tekstem i animacją z obrazków wrzuconych na serwer albo podesłanych, gify, przysmażanie obrazków (saturacja, przester)
 - szukanie w internecie, wikipedia, pogoda, kursy krypto, filmweb, statystyki bilarda
-- statystyki tego czatu: kto ile pisze, o której godzinie i jak często pada dane słowo, oraz sejsmograf czatu (wykres po /sejsmograf)
+- statystyki tego czatu: kto ile pisze, o której godzinie i jak często pada dane słowo, oraz sejsmograf czatu (wykres po /sejsmograf) i duch czatu, czyli dawny dzień podobny do dzisiejszego (/duch)
 - radio cipereusz na kanale głosowym (/radio albo "puść radio") z własnym sponsorem (/sponsor)
 - gadanie na kanale głosowym po /dolacz, raport z czatu po /raport, pamiętanie ludzi (/pamiec), reszta komend w /pomoc
 """.strip()

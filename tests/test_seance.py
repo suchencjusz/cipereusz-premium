@@ -12,6 +12,7 @@ try:
     from cipereusz_premium.archive import ArchivedMessage
     from cipereusz_premium.bot import CipekBot
     from cipereusz_premium.config import load_config
+    from cipereusz_premium.features.common import ToolContext, _tool_context
 except ImportError as exc:
     raise unittest.SkipTest(f"brak zaleznosci: {exc}")
 
@@ -137,6 +138,43 @@ class TestBotSeance(unittest.IsolatedAsyncioTestCase):
         text = embed.description + "".join(field.value for field in embed.fields)
         self.assertNotIn("tajemnica", text)
         self.assertNotIn("osoba\\_66", text)
+
+    async def ask(self) -> str:
+        token = _tool_context.set(ToolContext(GUILD, 5, 1, channel=self.channel))
+        try:
+            return await self.bot.tools.call("duch", {})
+        finally:
+            _tool_context.reset(token)
+
+    async def test_tool_tells_the_model_in_plain_text(self) -> None:
+        self.assertIn("duchy milczą", await self.ask())
+        chat = Chat()
+        for index in range(60):
+            chat.say(TWIN, 3.5 + index / 200, 66, "tajemnica panstwowa zdradzona", channel=66)
+        await self.bot.archive.add(chat.rows)
+        result = await self.ask()
+        self.assertIn("07.11.2026", result)
+        self.assertIn("wybuch o 21:00: 40 wiadomości w godzinę", result)
+        self.assertIn("osoba_9 (40)", result)
+        self.assertIn("osoba_9 napisał(a): traktorzysta wyciaga traktorem sasiada", result)
+        # znaczniki czasu i linki discorda model by przekrecil
+        self.assertNotIn("<t:", result)
+        self.assertNotIn("https://", result)
+        self.assertNotIn("tajemnica", result)
+        self.assertNotIn("osoba_66", result)
+
+    async def test_tool_tells_about_silence(self) -> None:
+        chat = Chat()
+        cut = (NOW - timedelta(days=TWIN)).timestamp()
+        await self.bot.archive.add([m for m in chat.rows if not cut <= m.at < cut + 12 * 3600])
+        self.assertIn("nikt już nic nie napisał", await self.ask())
+
+    def test_tool_is_offered_only_for_the_ghost(self) -> None:
+        for text, expected in {"wywołaj ducha": True, "co mówi duch czatu": True, "był kiedyś podobny dzień?": True,
+                               "dmuchawa": False, "co tam": False}.items():
+            with self.subTest(text=text):
+                names = {schema["function"]["name"] for schema in self.bot.tools.schemas_for(text)}
+                self.assertEqual("duch" in names, expected)
 
     async def test_silence_after_and_missing_history(self) -> None:
         self.assertIn("duchy milczą", (await self.bot._seance_reply(GUILD, self.channel))["content"])

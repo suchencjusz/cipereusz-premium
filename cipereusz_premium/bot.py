@@ -44,7 +44,7 @@ from .persona import (
     is_xmas,
 )
 from .gallery import Gallery, Picture
-from .ideas import IDEAS_PROMPT, MAX_TOKENS as _IDEAS_MAX_TOKENS, MAX_WAITING, MIN_LORE, build_request, parse_ideas
+from .ideas import IDEAS_PROMPT, MAX_TOKENS as _IDEAS_MAX_TOKENS, MAX_WAITING, MIN_LORE, build_request, parse_ideas, pieces
 from .jobs import Jobs, tracked
 from .llm import GroqService, NoModelError
 from .night import NightModel
@@ -616,7 +616,7 @@ class CipekBot(bridge.Bot):
 
         @self.bridge_command(name="wymysl")
         async def wymysl(ctx: bridge.BridgeContext) -> None:
-            """(admin) od razu wymysla nowe moduly na podstawie pamieci"""
+            """(admin) od razu wymysla dziwne moduly: prawdziwe dane, obliczenie i efekt"""
             if ctx.author.id != self.config.admin_user_id or ctx.guild is None:
                 await ctx.respond("nie dla ciebie", ephemeral=True)
                 return
@@ -1929,9 +1929,9 @@ class CipekBot(bridge.Bot):
 
     @tracked("wymyśla pomysły na moduły")
     async def _invent_modules(self, guild_id: int, *, background: bool = False) -> set[int] | None:
-        """Wymysla moduly na podstawie pamieci. Zwraca numery nowych; None, gdy pamiec jest za pusta."""
+        """Wymysla moduly z wylosowanych klockow, z pamiecia jako przyprawa. Zwraca numery nowych; None, gdy pamiec jest za pusta."""
         async with self._ideas_lock:
-            entries = await self.memory.sample_lore(guild_id)
+            entries = await self.memory.sample_lore(guild_id, newest=8, older=8)
             if len(entries) < MIN_LORE:
                 return None
             people = await self.memory.get_profiles(user_id for entry in entries for user_id in entry.user_ids)
@@ -1941,7 +1941,7 @@ class CipekBot(bridge.Bot):
                 who = ", ".join(names[user_id] for user_id in sorted(entry.user_ids) if user_id in names)
                 memories.append(f"[{entry.date}] {f'({who}) ' if who else ''}{entry.text}")
             abilities = f"{ABILITIES}\n- komendy: {', '.join(sorted(command.name for command in self.commands))}"
-            request = build_request(memories, abilities, (await self.memory.idea_titles(guild_id))[-60:])
+            request = build_request(memories, abilities, (await self.memory.idea_titles(guild_id))[-60:], pieces())
             script = await self.llm.write_script(
                 IDEAS_PROMPT, request, _IDEAS_MAX_TOKENS, patient=True, background=background
             )

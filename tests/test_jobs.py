@@ -66,7 +66,7 @@ class TestStatus(unittest.IsolatedAsyncioTestCase):
         self.bot.next_random_ping[GUILD] = datetime(2026, 12, 25, 12, tzinfo=timezone.utc)
         await self.bot.memory.set_setting(f"kod_czeka:{GUILD}", '["kebab", "zenek"]')
 
-        async def sample(_guild_id):
+        async def sample(_guild_id, **_):
             embed = await self.bot._status_embed(SimpleNamespace(id=GUILD))
             fields.update({field.name: field.value for field in embed.fields})
             return []

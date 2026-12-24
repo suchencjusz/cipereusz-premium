@@ -64,6 +64,19 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
         _, result = self.query("SELECT id FROM wiadomosci")
         self.assertEqual(len(result), analysis.MAX_ROWS)
 
+    async def test_every_example_query_works_on_the_view(self) -> None:
+        for question, sql in analysis.EXAMPLES:
+            columns, result = self.query(sql)
+            self.assertTrue(columns, question)
+            self.assertTrue(result or "kebab" in sql or "30" in question, question)
+
+    def test_prompts_get_examples_and_pieces(self) -> None:
+        prompt = analysis.SQL_PROMPT.format(schema="x", examples=analysis.examples_text())
+        self.assertIn("SELECT godzina", prompt)
+        pieces = analysis.pieces_text(["szmulek"], ["memy"], count=40)
+        self.assertEqual(len(pieces.splitlines()), 40)
+        self.assertTrue(any(line.startswith("- ") and "|" in line for line in pieces.splitlines()))
+
     def test_table_and_parsing(self) -> None:
         self.assertEqual(analysis.extract_sql("no to:\n```sql\nSELECT 1;\n```"), "SELECT 1")
         self.assertEqual(analysis.format_table(["a", "ile"], [("x", 2)]), "a | ile\n--+----\nx | 2")

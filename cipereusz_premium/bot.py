@@ -2430,7 +2430,7 @@ class CipekBot(bridge.Bot):
 
     async def _analyze(self, guild: discord.Guild, question: str, *, background: bool = False) -> analysis.Analysis | str:
         """Model pisze SQL, bot liczy, a przy bledzie model dostaje go z powrotem (najwyzej 3 proby)."""
-        system = analysis.SQL_PROMPT.format(schema=await self._analysis_schema(guild))
+        system = analysis.SQL_PROMPT.format(schema=await self._analysis_schema(guild), examples=analysis.examples_text())
         channels = {channel.id: channel.name for channel in getattr(guild, "text_channels", ())}
         request, error = f"PYTANIE: {question}", ""
         try:
@@ -2457,6 +2457,16 @@ class CipekBot(bridge.Bot):
             return _BUSY_REPLY
         return result
 
+    async def _analysis_words(self, guild: discord.Guild) -> list[str]:
+        """Kilka slow serwera ze slownika jako zawezenia do pytan."""
+        entries = words.server_words(await self._words(guild.id), await self._names(guild.id))
+        return random.sample([entry.word for entry in entries], min(3, len(entries)))
+
+    @staticmethod
+    def _analysis_channels(guild: discord.Guild) -> list[str]:
+        names = [channel.name for channel in getattr(guild, "text_channels", ())]
+        return random.sample(names, min(2, len(names)))
+
     async def _queued_analyses(self, guild_id: int) -> list[analysis.Analysis]:
         saved = json.loads(await self.memory.get_setting(f"analizy:{guild_id}") or "[]")
         return [analysis.Analysis.from_json(item) for item in saved]
@@ -2477,7 +2487,9 @@ class CipekBot(bridge.Bot):
         try:
             text = await self.llm.write_script(
                 analysis.QUESTIONS_PROMPT.format(
-                    count=_ANALYSES_PER_NIGHT, schema=await self._analysis_schema(guild), asked="; ".join(asked[-40:]) or "nic"
+                    count=_ANALYSES_PER_NIGHT, schema=await self._analysis_schema(guild),
+                    pieces=analysis.pieces_text(await self._analysis_words(guild), self._analysis_channels(guild)),
+                    asked="; ".join(asked[-40:]) or "nic",
                 ),
                 "Wymyśl pytania.", 300, background=True,
             )

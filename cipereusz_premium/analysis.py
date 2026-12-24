@@ -6,12 +6,13 @@ autoryzator wpuszcza wylacznie czytanie tabeli z wiadomosciami, a zapytanie ma l
 
 from __future__ import annotations
 
+import random
 import re
 import sqlite3
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 MAX_ROWS = 15
 TIMEOUT = 5.0
@@ -25,9 +26,14 @@ Piszesz jedno zapytanie SQLite, które odpowie na pytanie o czat grupy znajomych
 ZASADY:
 - tylko jedno zapytanie SELECT (może zaczynać się od WITH), tylko do tabeli wiadomosci
 - wynik najwyżej 15 wierszy: zawsze ORDER BY i LIMIT; kolumny nazwij po polsku (AS ...)
-- treści wiadomości nie wypisuj w całości, licz je albo szukaj w nich słów przez LIKE
-- LIKE ignoruje wielkość liter tylko bez polskich znaków, więc szukaj np. '%kebab%' i '%kebab%' w obu formach, gdy trzeba
+- treści wiadomości nie wypisuj w całości, licz je albo szukaj w nich słów: lower(tresc) LIKE '%slowo%'
+- lower() nie zmienia polskich wielkich liter (Ż, Ł, Ś), więc słowa szukaj bez polskich znaków, gdy się da
+- liczby z przecinkiem zaokrąglaj: ROUND(..., 1); procenty licz jako 100.0 * SUM(warunek) / COUNT(*)
+- na dniach i godzinach działają date(), julianday(), strftime(); okna typu LAG() OVER (ORDER BY kiedy) też
 - odpowiedz samym zapytaniem w bloku ```sql, bez wyjaśnień
+
+PRZYKŁADY DOBRYCH ZAPYTAŃ:
+{examples}
 """.strip()
 
 QUESTIONS_PROMPT = """
@@ -35,6 +41,10 @@ Przeglądasz archiwum czatu grupy znajomych z Discorda. Wymyśl {count} ciekawe 
 na które da się odpowiedzieć liczbami z tej tabeli:
 
 {schema}
+
+KLOCKI: każda linia to zestaw do złożenia w jedno pytanie (co liczyć, w podziale na co, dla czego).
+Ułóż z nich pytania, które brzmią ciekawie, możesz klocki zmieniać i łączyć po swojemu:
+{pieces}
 
 ZASADY:
 - pytania o całą grupę: pory, dni tygodnia, kanały, długość wiadomości, słowa, zmiany w czasie
@@ -52,6 +62,63 @@ Napisz 2-3 zdania po polsku: zabawnie, z charakterem, ale liczby podawaj dokład
 Nie zmyślaj niczego, czego nie ma w wyniku, i nikogo nie obrażaj. Gdy wynik jest pusty, powiedz to wprost.
 Napisz sam komentarz.
 """.strip()
+
+# klocki do pytan: co liczyc, w podziale na co i zawezenie; bot losuje z nich zestawy na kazda noc
+MEASURES = (
+    "liczba wiadomości", "liczba różnych osób", "średnia długość wiadomości", "odsetek wiadomości z pytajnikiem",
+    "odsetek wiadomości z wykrzyknikiem", "odsetek wiadomości z linkiem", "odsetek śmiechów (xd, haha)",
+    "liczba aktywnych dni", "średnio wiadomości na aktywny dzień", "najdłuższa wiadomość",
+    "odsetek bardzo krótkich wiadomości (do 5 znaków)", "średni odstęp między wiadomościami",
+)
+DIMENSIONS = (
+    "godzina", "dzień tygodnia", "kanał", "miesiąc", "rok", "pora dnia (noc, rano, popołudnie, wieczór)",
+    "weekend czy tydzień", "autor (tylko neutralne porównania)", "długość wiadomości (krótkie, średnie, długie)",
+)
+SCOPES = (
+    "tylko noc (0-5)", "tylko weekend", "ostatnie 30 dni", "ostatni rok", "tylko długie wiadomości (ponad 100 znaków)",
+    "porównanie: ten miesiąc i poprzedni", "porównanie: pierwszy rok archiwum i ostatni",
+)
+# gotowe pytania, ktore wymagaja sprytniejszego zapytania
+SPECIALS = (
+    "najdłuższe cisze na czacie i kto je przerwał",
+    "rekordowe dni: kiedy napisaliście najwięcej",
+    "kto najczęściej zaczyna dzień (pierwsza wiadomość po 6 rano)",
+    "kto najczęściej ma ostatnie słowo przed północą",
+    "o której godzinie czat najszybciej się rozkręca (najkrótsze odstępy między wiadomościami)",
+    "który kanał umarł: gdzie kiedyś pisaliście dużo, a teraz prawie nic",
+    "w jakie dni tygodnia zdarzają się najdłuższe rozmowy w nocy",
+    "jak zmieniała się liczba wiadomości miesiąc po miesiącu",
+)
+# wzory zapytan sprawdzone na prawdziwym widoku (testy uruchamiaja kazdy), model uczy sie z nich skladni
+EXAMPLES = (
+    ("O której godzinie piszemy najwięcej?",
+     "SELECT godzina, COUNT(*) AS wiadomosci FROM wiadomosci GROUP BY godzina ORDER BY wiadomosci DESC LIMIT 5"),
+    ("Czy w weekend piszemy więcej niż w tygodniu?",
+     "SELECT CASE WHEN dzien_tygodnia IN ('sobota', 'niedziela') THEN 'weekend' ELSE 'tydzień' END AS kiedy_pisane, "
+     "ROUND(COUNT(*) * 1.0 / COUNT(DISTINCT dzien), 1) AS srednio_dziennie FROM wiadomosci GROUP BY 1 ORDER BY 2 DESC"),
+    ("Jak często pada słowo kebab miesiąc po miesiącu?",
+     "SELECT substr(dzien, 1, 7) AS miesiac, COUNT(*) AS ile FROM wiadomosci "
+     "WHERE lower(tresc) LIKE '%kebab%' GROUP BY miesiac ORDER BY miesiac DESC LIMIT 12"),
+    ("Jakie były najdłuższe cisze i kto je przerwał?",
+     "WITH odstepy AS (SELECT kiedy, autor, (julianday(kiedy) - julianday(LAG(kiedy) OVER (ORDER BY kiedy))) * 24 "
+     "AS godziny FROM wiadomosci) SELECT kiedy AS przerwana, autor AS kto_przerwal, ROUND(godziny, 1) AS godziny_ciszy "
+     "FROM odstepy WHERE godziny IS NOT NULL ORDER BY godziny DESC LIMIT 5"),
+    ("Kto najczęściej zaczyna dzień?",
+     "WITH pierwsze AS (SELECT autor, ROW_NUMBER() OVER (PARTITION BY dzien ORDER BY kiedy) AS nr "
+     "FROM wiadomosci WHERE godzina >= 6) SELECT autor, COUNT(*) AS dni FROM pierwsze WHERE nr = 1 "
+     "GROUP BY autor ORDER BY dni DESC LIMIT 5"),
+    ("Na którym kanale najczęściej zadajemy pytania?",
+     "SELECT kanal, ROUND(100.0 * SUM(tresc LIKE '%?%') / COUNT(*), 1) AS procent_pytan, COUNT(*) AS wiadomosci "
+     "FROM wiadomosci GROUP BY kanal HAVING COUNT(*) >= 50 ORDER BY procent_pytan DESC LIMIT 5"),
+    ("O jakiej porze dnia piszemy najdłuższe wiadomości?",
+     "SELECT CASE WHEN godzina < 6 THEN 'noc' WHEN godzina < 12 THEN 'rano' WHEN godzina < 18 THEN 'popołudnie' "
+     "ELSE 'wieczór' END AS pora, ROUND(AVG(dlugosc), 1) AS srednia_dlugosc, COUNT(*) AS wiadomosci "
+     "FROM wiadomosci GROUP BY pora ORDER BY srednia_dlugosc DESC"),
+    ("Ile pisaliśmy w ostatnich 30 dniach w porównaniu z poprzednimi 30?",
+     "SELECT CASE WHEN dzien >= date('now', '-30 days') THEN 'ostatnie 30 dni' ELSE 'poprzednie 30 dni' END AS okres, "
+     "COUNT(*) AS wiadomosci, COUNT(DISTINCT autor) AS osoby FROM wiadomosci "
+     "WHERE dzien >= date('now', '-60 days') GROUP BY okres ORDER BY okres"),
+)
 
 _WEEKDAYS = ("niedziela", "poniedziałek", "wtorek", "środa", "czwartek", "piątek", "sobota")
 _FORBIDDEN = re.compile(r"\b(messages|pokes|voice_hours|complete_channels|sqlite_\w*|pragma|attach)\b", re.IGNORECASE)
@@ -99,6 +166,28 @@ def schema(count: int, first: str, last: str) -> str:
         "- dlugosc: liczba znaków wiadomości\n"
         f"Dane od {first} do {last}, razem {count} wiadomości."
     )
+
+
+def examples_text(count: int = 5, rng: random.Random | None = None) -> str:
+    """Kilka przykladow na raz; pierwsze trzy (proste) zawsze, reszta losowa, zeby prompt nie puchl."""
+    rng = rng or random.Random()
+    chosen = list(EXAMPLES[:3]) + rng.sample(EXAMPLES[3:], max(0, min(count, len(EXAMPLES)) - 3))
+    return "\n\n".join(f"-- {question}\n{sql}" for question, sql in chosen)
+
+
+def pieces_text(words: Iterable[str] = (), channels: Iterable[str] = (), count: int = 6, rng: random.Random | None = None) -> str:
+    """Losowe zestawy klockow; slowa serwera i nazwy kanalow ida jako zawezenia."""
+    rng = rng or random.Random()
+    scopes = [*SCOPES, *(f"tylko wiadomości ze słowem „{word}”" for word in words),
+              *(f"tylko kanał #{name}" for name in channels)]
+    lines = []
+    for _ in range(max(1, count - 2)):
+        line = f"- {rng.choice(MEASURES)} | w podziale na: {rng.choice(DIMENSIONS)}"
+        if rng.random() < 0.6:
+            line += f" | {rng.choice(scopes)}"
+        lines.append(line)
+    lines += [f"- {special}" for special in rng.sample(SPECIALS, 2)]
+    return "\n".join(lines)
 
 
 def extract_sql(text: str) -> str:

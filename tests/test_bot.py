@@ -30,6 +30,7 @@ GUILD = 1
 BOT = SimpleNamespace(id=999, display_name="szary cipereuszek", bot=True)
 ZENOBI = SimpleNamespace(id=10, display_name="Zenobi", bot=False)
 KLAKSON = SimpleNamespace(id=20, display_name="Klakson", bot=False)
+OTHER_BOT = SimpleNamespace(id=30, display_name="Inny bot", bot=True)
 
 
 class FakeTyping:
@@ -499,6 +500,81 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
             # kanal zniknal: lepiej nic nie wyslac niz pisac gdzie indziej
             await self.bot._run_random_ping(other.guild, None)
             self.assertEqual(other.sent, [])
+
+    async def test_talks_with_bots_only_on_dedicated_channel(self) -> None:
+        dedicated, other = FakeChannel(5), FakeChannel(6)
+        self.answers = ["no elo"]
+        # 0 = kanal nieustawiony, wtedy nigdzie
+        for message_id, (random_channel_id, channel) in enumerate([(0, dedicated), (5, other), (5, dedicated)], 1):
+            self.bot.config.random_channel_id = random_channel_id
+            await self.bot.on_message(make_message(message_id, OTHER_BOT, "siema", channel, mentions=[BOT]))
+        self.assertEqual((dedicated.sent, other.sent), (["no elo"], []))
+        # ludziom odpowiada wszedzie
+        self.answers = ["no hej"]
+        await self.bot.on_message(make_message(4, ZENOBI, "siema", other, mentions=[BOT]))
+        self.assertEqual(other.sent, ["no hej"])
+
+    async def test_poke_hours_ignore_environment(self) -> None:
+        env = {"TOKEN_DISCORD": "x", "GROQ_API_KEY": "x", "RANDOM_PING_START_HOUR": "22", "RANDOM_PING_END_HOUR": "2"}
+        with mock.patch.dict(os.environ, {**env, "TZ": "UTC"}):
+            self.bot.config = load_config()
+            day = datetime(2026, 12, 15, tzinfo=timezone.utc)
+            self.bot.last_activity[GUILD] = day - timedelta(days=1)
+            due = [hour for hour in range(24) if self.bot._idle_poke_due(GUILD, day.replace(hour=hour))]
+        self.assertEqual(due, list(range(12, 24)))
+        for _ in range(200):
+            self.assertIn(self.bot._next_random_time(day.replace(hour=20)).hour, range(12, 24))
+
+    async def test_failed_start_is_retried(self) -> None:
+        await self.bot.memory.close()
+        loops = [
+            mock.patch.object(loop, "start", mock.Mock())
+            for _name, loop, _enabled in self.bot._loops()
+        ]
+        for patcher in loops:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.addAsyncCleanup(self.bot.archive.close)
+        self.bot.sync_commands = mock.AsyncMock()
+
+        def fails_once(real):
+            results = iter([OSError("dysk")])
+
+            async def call() -> None:
+                for error in results:
+                    raise error
+                await real()
+
+            return call
+
+        with (
+            mock.patch.object(self.bot.memory, "_migrate", side_effect=fails_once(self.bot.memory._migrate)) as migrated,
+            mock.patch.object(self.bot.archive, "open", side_effect=fails_once(self.bot.archive.open)),
+            mock.patch("cipereusz_premium.bot._START_RETRY_SECONDS", 0),
+            self.assertLogs("cipereusz_premium.bot", "ERROR") as logs,
+        ):
+            await self.bot.on_ready()
+        self.assertEqual(len(logs.records), 2)
+        self.assertEqual(migrated.call_count, 2)
+        self.assertTrue(self.bot.memory.is_open and self.bot.archive.is_open)
+        await self.bot.on_ready()
+        self.bot.sync_commands.assert_awaited_once()
+
+    async def test_kick_from_voice_ends_session_and_move_updates_it(self) -> None:
+        old, new = (SimpleNamespace(id=i, voice_states={BOT.id: None, ZENOBI.id: None}) for i in (7, 8))
+        member = SimpleNamespace(id=BOT.id, bot=True, guild=SimpleNamespace(id=GUILD, get_member=lambda _id: ZENOBI))
+        session = SimpleNamespace(voice_client=SimpleNamespace(channel=old), channel=old, disconnect=mock.AsyncMock())
+        self.bot.voice_sessions[GUILD] = session
+
+        def state(channel) -> SimpleNamespace:
+            return SimpleNamespace(channel=channel)
+
+        await self.bot.on_voice_state_update(member, state(old), state(new))
+        self.assertIs(session.channel, new)
+        session.disconnect.assert_not_awaited()
+        await self.bot.on_voice_state_update(member, state(new), state(None))
+        session.disconnect.assert_awaited_once()
+        self.assertEqual(self.bot.voice_sessions, {})
 
     async def test_idle_poke_once_per_silence_and_only_in_hours(self) -> None:
         with mock.patch.dict(os.environ, {"TZ": "Europe/Warsaw"}):

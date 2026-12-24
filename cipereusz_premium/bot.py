@@ -2172,7 +2172,7 @@ class CipekBot(bridge.Bot):
             return
         names = sorted({
             word for word in (prophecy.clean_word(name) for name in await self._names(guild.id))
-            if 4 <= len(word) <= 8 and not prophecy.is_banned(word)
+            if prophecy.MIN_WORD <= len(word) <= 10 and not prophecy.is_banned(word)
         })
         if not names:
             return

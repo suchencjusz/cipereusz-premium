@@ -24,7 +24,8 @@ from .text import fold
 
 MIN_SKIP = 8
 MAX_SKIP = 700
-MIN_WORD = 3
+# krotsze slowa znajduja sie wszedzie, wiec nikogo nie dziwia
+MIN_WORD = 5
 MAX_WORD = 12
 # tyle najnowszych liter czatu przeszukujemy, wiecej to sekundy liczenia
 MAX_LETTERS = 250_000
@@ -46,10 +47,9 @@ _BANNED_WORDS = {"rak", "raka", "chory", "chora", "chorzy", "chore", "zdech", "z
 
 # niewinne "przepowiednie" do nocnego szukania
 PROPHECY_WORDS = (
-    "kebab", "pizza", "piwo", "wodka", "impreza", "wesele", "slub", "kasa", "milion", "lotto", "wygrana",
-    "wakacje", "awans", "szef", "randka", "milosc", "zdrada", "kac", "ufo", "kosmos", "smok", "krol",
-    "skarb", "zloto", "jacht", "tesla", "sushi", "grill", "mecz", "gol", "medal", "fortuna", "spadek",
-    "laska", "dzik", "kot", "pies", "sejm", "prezes", "zamek", "wojsko", "pociag", "paryz", "rzym",
+    "kebab", "pizza", "wodka", "impreza", "wesele", "milion", "lotto", "wygrana", "wakacje", "awans",
+    "randka", "milosc", "zdrada", "kosmos", "skarb", "zloto", "jacht", "tesla", "sushi", "grill", "medal",
+    "fortuna", "spadek", "laska", "prezes", "zamek", "wojsko", "pociag", "paryz",
 )
 
 

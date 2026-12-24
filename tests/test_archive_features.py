@@ -104,9 +104,9 @@ class TestProphecy(unittest.TestCase):
         letters = [rng.choice("abcdefghijklmnoprstuwyz") for _ in range(4000)]
         for index, letter in enumerate("kebab"):
             letters[100 + index * 30] = letter
-        for index, letter in enumerate("piwo"):
+        for index, letter in enumerate("wodka"):
             letters[131 + index * 30] = letter
-        found = prophecy.search("".join(letters), "kebab", "piwo")
+        found = prophecy.search("".join(letters), "kebab", "wodka")
         self.assertIsNotNone(found)
         self.assertEqual(found.first.skip, 30)
         self.assertTrue(prophecy.render(found).startswith(b"\x89PNG"))
@@ -263,7 +263,24 @@ class TestBotArchive(unittest.IsolatedAsyncioTestCase):
         self.assertIn("co 25. literę", reply["content"])
         self.assertIn("05.11.2026", reply["content"])
         self.assertIn("file", reply)
-        self.assertEqual((await self.bot._prophecy_reply(GUILD, "trup", "zenek"))["content"], "tego wyrocznia nie czyta")
+        self.assertEqual((await self.bot._prophecy_reply(GUILD, "trupy", "zenek"))["content"], "tego wyrocznia nie czyta")
+        self.assertIn("od 5 do", (await self.bot._prophecy_reply(GUILD, "sejm", "zenek"))["content"])
+
+    async def test_night_prophecy_skips_short_words(self) -> None:
+        self.bot.config.prophecy_days = 1
+        self.bot._names = mock.AsyncMock(return_value=["Kizz", "Zenobi"])
+        self.bot._chat_letters = mock.AsyncMock(return_value=SimpleNamespace(letters="abc" * 100))
+        tried: list[tuple[str, str]] = []
+
+        def search(_letters, first, second, _hits=None):
+            tried.append((first, second))
+            return None
+
+        with mock.patch("cipereusz_premium.prophecy.search", side_effect=search):
+            await self.bot._night_prophecy(SimpleNamespace(id=GUILD))
+        self.assertTrue(tried)
+        self.assertEqual({first for first, _ in tried}, {"zenobi"})
+        self.assertTrue(all(len(second) >= 5 for _, second in tried))
 
     async def test_dictionary_definitions_come_from_one_request_and_stay(self) -> None:
         messages = [

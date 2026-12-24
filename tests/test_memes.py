@@ -1,6 +1,7 @@
 import io
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 try:
@@ -158,6 +159,14 @@ class TestGallery(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.gallery.undescribed(per_day=2, limit=6), [])
         await self.store._db.execute("UPDATE images SET tried_at = '2026-01-01' WHERE id = ?", (first.id,))
         self.assertIn(first.id, [found.id for found in await self.gallery.undescribed(per_day=9, limit=6)])
+
+    async def test_many_failures_only_slow_retries_down(self) -> None:
+        await self.add("red")
+        [red] = await self.gallery.undescribed(per_day=9, limit=6)
+        for hours, waiting in ((3, 0), (25, 1)):
+            tried = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+            await self.store._db.execute("UPDATE images SET tries = 99, tried_at = ? WHERE id = ?", (tried, red.id))
+            self.assertEqual(len(await self.gallery.undescribed(per_day=9, limit=6)), waiting)
 
     async def test_forget_and_space_limit_remove_files(self) -> None:
         await self.add("red", 10)

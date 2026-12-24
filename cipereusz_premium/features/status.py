@@ -344,7 +344,8 @@ class StatusMixin:
         ]
         if self.gallery.is_open:
             pictures, described = await self.gallery.count()
-            lines.append(f"obrazki bez opisu: {pictures - described} z {pictures}")
+            lines.append(f"obrazki bez opisu: {pictures - described} z {pictures}"
+                         + (", opisuje nocny serwer" if self.llm.describes_at_home else ""))
         if self.archive.is_open:
             lines.append(f"archiwum: {(await self.archive.summary(guild.id))[0]} wiadomości")
         return lines

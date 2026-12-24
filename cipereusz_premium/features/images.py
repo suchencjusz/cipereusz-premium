@@ -12,7 +12,7 @@ from datetime import timedelta
 
 import discord
 
-from .common import _ARCHIVE_MAX_BYTES, _is_image_attachment, _now
+from .common import _ARCHIVE_MAX_BYTES, Draft, _is_image_attachment, _now
 
 log = logging.getLogger(__name__)
 
@@ -53,43 +53,6 @@ class ImagesMixin:
             if image_bytes is not None:
                 return image_bytes
         return None
-
-    def _track_images(self, message: discord.Message) -> None:
-        if message.guild is None:
-            return
-        for url in self._collect_message_image_urls(message):
-            self._remember_image(message.guild.id, url)
-
-    def _remember_image(self, guild_id: int, url: str) -> None:
-        if not url:
-            return
-        if not self._is_image_url(url):
-            return
-        cache = self.recent_images[guild_id]
-        if url in cache:
-            return
-        cache.append(url)
-
-    def _collect_message_image_urls(self, message: discord.Message) -> list[str]:
-        urls: list[str] = []
-
-        for attachment in message.attachments:
-            if _is_image_attachment(attachment):
-                urls.append(attachment.url)
-
-        if message.content:
-            urls.extend(self._extract_image_urls(message.content))
-
-        for embed in message.embeds:
-            image_url = getattr(getattr(embed, "image", None), "url", None)
-            if image_url:
-                urls.append(image_url)
-            thumb_url = getattr(getattr(embed, "thumbnail", None), "url", None)
-            if thumb_url:
-                urls.append(thumb_url)
-
-        deduped = list(dict.fromkeys(urls))
-        return [url for url in deduped if self._is_image_url(url)]
 
     def _extract_image_urls(self, text: str) -> list[str]:
         if not text:
@@ -178,70 +141,37 @@ class ImagesMixin:
 
         return self._kranus_cache
 
-    async def _pick_image_url(self, guild_id: int, source: str = "auto") -> str:
-        source = (source or "auto").lower()
-
-        if source == "recent":
-            recent = list(self.recent_images[guild_id])
-            return random.choice(recent) if recent else ""
-
-        if source == "kranus":
-            kranus = await self._get_kranus_images()
-            return random.choice(kranus) if kranus else ""
-
-        if source == "auto":
-            recent = list(self.recent_images[guild_id])
-            kranus = await self._get_kranus_images()
-            if recent and (not kranus or random.random() < 0.6):
-                return random.choice(recent)
-            if kranus:
-                return random.choice(kranus)
-            if recent:
-                return random.choice(recent)
-
-        return ""
-
-    async def _maybe_send_image_reply(
-        self,
-        message: discord.Message,
-        guild_id: int,
-        *,
-        chance: float,
-    ) -> bool:
-        return await self._maybe_send_image_message(
-            message.channel,
-            guild_id,
-            chance=chance,
-            reply_to=message,
-        )
+    async def _pick_image_url(self) -> str:
+        """Losowy gif z kranusa."""
+        kranus = await self._get_kranus_images()
+        return random.choice(kranus) if kranus else ""
 
     async def _maybe_send_image_message(
         self,
         channel: discord.abc.Messageable,
-        guild_id: int,
         *,
         chance: float,
         ping_user_id: str | int | None = None,
         reply_to: discord.Message | None = None,
-        source: str = "auto",
-        caption: str = "",
+        topic: str = "",
     ) -> bool:
         if chance <= 0 or random.random() >= chance:
             return False
 
-        url = await self._pick_image_url(guild_id, source=source)
-        if not url:
+        picked = await self._pick_picture(channel, topic)
+        if not picked:
             return False
 
-        content = url
-        if caption:
-            content = f"{caption} {url}".strip()
-        if ping_user_id is not None:
-            content = f"<@{ping_user_id}> {content}"
+        draft = Draft(text="", ping_user_id=int(ping_user_id) if ping_user_id is not None else None)
+        if isinstance(picked, str):
+            draft.image_url = picked
+        else:
+            picture, draft.meme = picked
 
         if reply_to is not None:
-            await reply_to.reply(content, mention_author=False)
+            await reply_to.reply(draft.content, mention_author=False, **draft.files)
         else:
-            await channel.send(content)
-
+            await channel.send(draft.content, **draft.files)
+        if draft.meme is not None:
+            await self.gallery.mark_used(picture.id)
         return True

@@ -118,7 +118,7 @@ class CipekBot(
             self.llm.night = NightModel(
                 config.night_llm_url, config.night_llm_model, config.night_hours, _now_local,
                 always_until=config.night_always_until, api_key=config.night_llm_key, wake_mac=config.night_wake_mac, wake_address=config.night_wake_address,
-                think=config.night_think,
+                think=config.night_think, vision_model=config.night_vision_model,
             )
         self.stt = SpeechToText(config, self.llm)
         self.tts = TextToSpeech(config)
@@ -131,9 +131,6 @@ class CipekBot(
         )
         self._history_loaded: set[int] = set()
         self.recent_participants: dict[int, deque[tuple[str, str]]] = defaultdict(lambda: deque(maxlen=64))
-        self.recent_images: dict[int, deque[str]] = defaultdict(
-            lambda: deque(maxlen=self.config.recent_images_max)
-        )
         self.last_activity: dict[int, datetime] = {}
         self.last_proactive: dict[int, datetime] = {}
         self.message_counter: dict[int, int] = defaultdict(int)
@@ -272,9 +269,6 @@ class CipekBot(
                 await asyncio.sleep(_START_RETRY_SECONDS)
 
     async def on_message(self, message: discord.Message) -> None:
-        if message.guild is not None:
-            self._track_images(message)
-
         self._record_turn(message)
         self._schedule_archive(message)
 

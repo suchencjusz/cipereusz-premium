@@ -608,6 +608,11 @@ class GroqService:
         )
 
     @property
+    def describes_at_home(self) -> bool:
+        """Obrazki opisuje wlasny serwer; wtedy nigdy nie ida do chmury, najwyzej czekaja."""
+        return self.night is not None and bool(self.night.vision_model)
+
+    @property
     def can_describe(self) -> bool:
         """Czy ktorys model od opisow nie odpoczywa akurat po bledzie albo limicie."""
         models = self._free_models(self.openrouter_vision_model, vision=True)
@@ -624,6 +629,14 @@ class GroqService:
             {"type": "text", "text": _DESCRIBE_PROMPT}, {"type": "image_url", "image_url": {"url": url}},
         ]}]
         self.stats.vision_requests += 1
+        if self.describes_at_home:
+            try:
+                text = await self.night.ask(messages, 150, temperature=0.2, model=self.night.vision_model)
+            except Exception as exc:
+                log.warning("noc: %s nie opisal obrazka: %s", self.night.vision_model, str(exc)[:300] or type(exc).__name__)
+                self.stats.failures += 1
+                return ""
+            return " ".join(text.split())[:400]
         if self.openrouter is not None and self.openrouter_vision_model:
             answer = await self._ask_free(
                 self.openrouter_vision_model, 150, _SLOW_TIMEOUT, vision=True, patient=True, messages=messages, temperature=0.2

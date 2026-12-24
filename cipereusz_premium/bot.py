@@ -45,6 +45,7 @@ from .features.rhythm import RhythmMixin
 from .features.seismo import SeismoMixin
 from .features.slang import SlangMixin
 from .features.status import StatusMixin
+from .features.storm import StormMixin
 from .features.tools import ToolsMixin
 from .features.voice import VoiceMixin
 
@@ -66,6 +67,7 @@ class CipekBot(
     ProphecyMixin,
     RhythmMixin,
     SeismoMixin,
+    StormMixin,
     AnalysisMixin,
     ImagesMixin,
     MemesMixin,
@@ -180,6 +182,7 @@ class CipekBot(
         self._register_prophecy_commands()
         self._register_rhythm_commands()
         self._register_seismo_commands()
+        self._register_storm_commands()
         self._register_analysis_commands()
         self._register_memes_commands()
         self._register_report_commands()

@@ -617,6 +617,11 @@ class MemoryStore:
         )
         return [(int(row["id"]), str(row["created_at"])[:10], str(row["title"]), str(row["body"])) for row in rows]
 
+    async def export_ideas(self) -> list[dict[str, Any]]:
+        """Wszystkie pomysly ze wszystkich serwerow, do pliku json. Po odhaczonych zostala sama nazwa."""
+        rows = await self._fetchall("SELECT id, guild_id, created_at, title, body FROM ideas ORDER BY id")
+        return [{**dict(row), "dismissed": not row["body"]} for row in rows]
+
     async def dismiss_ideas(self, guild_id: int, idea_id: int | None = None) -> int:
         """Odhacza jeden pomysl albo wszystkie (None); zostaje sama nazwa."""
         async with self._lock:

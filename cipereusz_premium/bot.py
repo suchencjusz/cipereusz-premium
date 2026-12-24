@@ -33,6 +33,7 @@ from .features.common import _now, _now_local
 from .features.analysis import AnalysisMixin
 from .features.archive import ArchiveMixin
 from .features.chat import ChatMixin
+from .features.cosmos import CosmosMixin
 from .features.double import DoubleMixin
 from .features.ideas import IdeasMixin
 from .features.images import ImagesMixin
@@ -43,6 +44,7 @@ from .features.prophecy import ProphecyMixin
 from .features.radio import RadioMixin
 from .features.report import ReportMixin
 from .features.rhythm import RhythmMixin
+from .features.seance import SeanceMixin
 from .features.seismo import SeismoMixin
 from .features.slang import SlangMixin
 from .features.status import StatusMixin
@@ -65,8 +67,10 @@ class CipekBot(
     ArchiveMixin,
     SlangMixin,
     ProphecyMixin,
+    SeanceMixin,
     RhythmMixin,
     SeismoMixin,
+    CosmosMixin,
     DoubleMixin,
     AnalysisMixin,
     ImagesMixin,
@@ -181,8 +185,10 @@ class CipekBot(
         self._register_archive_commands()
         self._register_slang_commands()
         self._register_prophecy_commands()
+        self._register_seance_commands()
         self._register_rhythm_commands()
         self._register_seismo_commands()
+        self._register_cosmos_commands()
         self._register_double_commands()
         self._register_analysis_commands()
         self._register_memes_commands()

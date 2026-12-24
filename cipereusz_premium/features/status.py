@@ -209,7 +209,7 @@ class StatusMixin:
                     return
 
                 await ctx.respond(
-                    "twoj eksport (baza danych + logi + statystyki api)",
+                    "twoj eksport (baza danych + logi + statystyki api + pomysly)",
                     file=discord.File(zip_path, filename=os.path.basename(zip_path)),
                     ephemeral=True,
                 )
@@ -221,7 +221,8 @@ class StatusMixin:
 
     async def _build_export_zip(self) -> str:
         """Pakuje do jednego zip-a: bezpieczna kopie bazy danych, wszystkie
-        pliki logow (glowny + rotowane) oraz krotki info.json ze statystykami.
+        pliki logow (glowny + rotowane), krotki info.json ze statystykami
+        oraz pomysly.json z pomyslami na moduly.
         Nigdy nie pakuje .env / tokenow / kluczy api.
         """
         export_dir = tempfile.mkdtemp(prefix="cipereusz-export-")
@@ -258,6 +259,8 @@ class StatusMixin:
                     },
                 }
                 zf.writestr("info.json", json.dumps(info, indent=2, ensure_ascii=False))
+                ideas = await self.memory.export_ideas()
+                zf.writestr("pomysly.json", json.dumps(ideas, indent=2, ensure_ascii=False))
 
             log.info("eksport danych gotowy: %s (%d bajtow)", zip_path, os.path.getsize(zip_path))
             return zip_path

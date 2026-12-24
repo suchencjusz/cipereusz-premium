@@ -1,10 +1,12 @@
 import asyncio
 import base64
 import io
+import json
 import os
 import tempfile
 import time
 import unittest
+import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -987,6 +989,20 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         await memory.add_ideas(GUILD, [("Klaksonomat", "wyśmiewa klaksona"), ("Ruletka", "losuje")])
         await memory.forget_user("20")
         self.assertEqual([idea[2] for idea in await memory.get_ideas(GUILD)], ["Ruletka"])
+
+    async def test_export_contains_ideas_as_json(self) -> None:
+        memory = self.bot.memory
+        first, _ = await memory.add_ideas(GUILD, [("Trąbka", "trąbi na głosowym"), ("Ruletka", "losuje")])
+        await memory.dismiss_ideas(GUILD, first)
+        zip_path = await self.bot._build_export_zip()
+        self.addCleanup(os.remove, zip_path)
+        with zipfile.ZipFile(zip_path) as archive:
+            raw = archive.read("pomysly.json").decode("utf-8")
+        self.assertIn("Trąbka", raw)
+        self.assertEqual(
+            [(idea["guild_id"], idea["title"], idea["body"], idea["dismissed"]) for idea in json.loads(raw)],
+            [(str(GUILD), "Trąbka", "", True), (str(GUILD), "Ruletka", "losuje", False)],
+        )
 
     async def test_ideas_are_invented_once_a_day(self) -> None:
         night = datetime(2026, 12, 27, 4, 10, tzinfo=timezone.utc)

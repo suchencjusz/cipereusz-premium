@@ -52,8 +52,17 @@ docker compose up --build
 Python 3.12, z katalogu repozytorium:
 
 ```bash
-pip install .
+pip install -r requirements.txt
 python -m unittest discover tests
+```
+
+## Zaleznosci
+
+Lista jest w `pyproject.toml`, a dokladne wersje w `requirements.txt`. Po zmianie listy albo zeby podbic wersje (Python 3.12, Linux):
+
+```bash
+pip install pip-tools
+pip-compile --strip-extras --upgrade --output-file=requirements.txt pyproject.toml
 ```
 
 ## Porownanie modeli

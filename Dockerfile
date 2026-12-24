@@ -13,10 +13,11 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg libopus0 git \
     && rm -rf /var/lib/apt/lists/*
 
-COPY pyproject.toml README.md ./
-COPY cipereusz_premium ./cipereusz_premium
+# zaleznosci osobno, zeby zmiana w kodzie nie instalowala ich od nowa
+COPY requirements.txt ./
+RUN pip install -r requirements.txt
 
-RUN pip install --upgrade pip && pip install .
+COPY cipereusz_premium ./cipereusz_premium
 
 VOLUME ["/app/data"]
 

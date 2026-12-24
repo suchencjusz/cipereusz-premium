@@ -33,6 +33,8 @@ from .features.common import _now, _now_local
 from .features.analysis import AnalysisMixin
 from .features.archive import ArchiveMixin
 from .features.chat import ChatMixin
+from .features.cosmos import CosmosMixin
+from .features.double import DoubleMixin
 from .features.ideas import IdeasMixin
 from .features.images import ImagesMixin
 from .features.memes import MemesMixin
@@ -42,6 +44,7 @@ from .features.prophecy import ProphecyMixin
 from .features.radio import RadioMixin
 from .features.report import ReportMixin
 from .features.rhythm import RhythmMixin
+from .features.seance import SeanceMixin
 from .features.seismo import SeismoMixin
 from .features.slang import SlangMixin
 from .features.status import StatusMixin
@@ -65,8 +68,11 @@ class CipekBot(
     ArchiveMixin,
     SlangMixin,
     ProphecyMixin,
+    SeanceMixin,
     RhythmMixin,
     SeismoMixin,
+    CosmosMixin,
+    DoubleMixin,
     StormMixin,
     AnalysisMixin,
     ImagesMixin,
@@ -145,6 +151,7 @@ class CipekBot(
         self._kranus_cache_time: datetime | None = None
         self.voice_sessions: dict[int, VoiceSession] = {}
         self._ideas_lock = asyncio.Lock()
+        self._double_lock = asyncio.Lock()
         self.jobs = Jobs()
         self._started_at = time.time()
         self._radio_on: set[int] = set()
@@ -180,8 +187,11 @@ class CipekBot(
         self._register_archive_commands()
         self._register_slang_commands()
         self._register_prophecy_commands()
+        self._register_seance_commands()
         self._register_rhythm_commands()
         self._register_seismo_commands()
+        self._register_cosmos_commands()
+        self._register_double_commands()
         self._register_storm_commands()
         self._register_analysis_commands()
         self._register_memes_commands()
@@ -233,6 +243,7 @@ class CipekBot(
         if self.config.archive_enabled:
             await self._open_store(self.archive)
             start(self.archive_watchdog)
+            start(self.double_watchdog)
             if self.config.seismograph_enabled:
                 start(self.seismo_watchdog)
 
@@ -247,6 +258,7 @@ class CipekBot(
         self.ideas_watchdog.cancel()
         self.archive_watchdog.cancel()
         self.seismo_watchdog.cancel()
+        self.double_watchdog.cancel()
         self.describe_images.cancel()
         for task in self._archive_tasks:
             task.cancel()

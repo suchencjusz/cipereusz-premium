@@ -7,6 +7,7 @@ zostaje mala, a zapisy jednego nie czekaja na drugie. Trzyma tylko wiadomosci lu
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,6 +46,31 @@ class Silence:
     @property
     def seconds(self) -> float:
         return self.end - self.start
+
+
+@dataclass(slots=True)
+class Traffic:
+    """Ile jedna osoba napisala na jednym kanale w pierwszej i drugiej czesci okresu."""
+
+    channel_id: int
+    author_id: int
+    author: str
+    older: int
+    recent: int
+
+
+@dataclass(slots=True)
+class Entry:
+    """Prognoza sobowtora na jeden dzien (date.toordinal()); truth pojawia sie po rozliczeniu.
+
+    forecast: guess (prognozy), chance (ich szanse), naive (co mowi "bedzie jak poprzednio")
+    truth: was (jak bylo), hit i naive (co trafilo)
+    """
+
+    day: int
+    made: float
+    forecast: dict[str, dict[str, Any]]
+    truth: dict[str, dict[str, Any]] | None = None
 
 
 class Archive:
@@ -86,6 +112,9 @@ class Archive:
             # godziny (sekundy // 3600), w ktorych na glosowym siedzialy co najmniej trzy osoby
             "CREATE TABLE IF NOT EXISTS voice_hours (guild_id INTEGER NOT NULL, hour INTEGER NOT NULL,"
             " PRIMARY KEY (guild_id, hour)) WITHOUT ROWID",
+            # prognozy sobowtora: dzien (date.toordinal()), kiedy powstala, tresc i rozliczenie w json
+            "CREATE TABLE IF NOT EXISTS doubles (guild_id INTEGER NOT NULL, day INTEGER NOT NULL, made REAL NOT NULL,"
+            " forecast TEXT NOT NULL, truth TEXT, PRIMARY KEY (guild_id, day))",
         ):
             await self._connection.execute(statement)
         await self._connection.commit()
@@ -145,6 +174,9 @@ class Archive:
         return await self._write("DELETE FROM messages WHERE id = ?", [(mid,) for mid in message_ids])
 
     async def forget_user(self, author_id: int) -> int:
+        # w prognozach zostaja tylko id; dni z ta osoba znikaja, a ostatnie policza sie na nowo bez niej
+        mark = f"%{author_id}%"
+        await self._write("DELETE FROM doubles WHERE forecast LIKE ? OR truth LIKE ?", [(mark, mark)])
         return await self._write("DELETE FROM messages WHERE author_id = ?", [(author_id,)])
 
     async def summary(self, guild_id: int) -> tuple[int, float | None, float | None]:
@@ -158,6 +190,13 @@ class Archive:
     async def authors(self, guild_id: int) -> list[str]:
         rows = await self._fetchall("SELECT DISTINCT author FROM messages WHERE guild_id = ?", (guild_id,))
         return [str(row[0]) for row in rows]
+
+    async def author_names(self, guild_id: int) -> dict[int, str]:
+        """Id -> ostatni nick."""
+        rows = await self._fetchall(
+            "SELECT author_id, author, MAX(at) FROM messages WHERE guild_id = ? GROUP BY author_id", (guild_id,)
+        )
+        return {int(author_id): str(author) for author_id, author, _ in rows}
 
     async def messages(
         self, guild_id: int, since: float = 0.0, until: float | None = None, limit: int = 200_000
@@ -218,6 +257,18 @@ class Archive:
             windows.setdefault(int(slot), {})[int(channel_id)] = int(count)
         return windows
 
+    async def traffic(self, guild_id: int, since: float, middle: float) -> list[Traffic]:
+        """Kto gdzie ile pisal od since do middle i od middle do teraz."""
+        # przy MAX(at) sqlite bierze author z tego samego, czyli najnowszego wiersza
+        rows = await self._fetchall(
+            """
+            SELECT channel_id, author_id, author, SUM(at < ?), SUM(at >= ?), MAX(at)
+            FROM messages WHERE guild_id = ? AND at >= ? GROUP BY channel_id, author_id
+            """,
+            (middle, middle, guild_id, since),
+        )
+        return [Traffic(*row[:5]) for row in rows]
+
     async def silences(self, guild_id: int, min_seconds: float, before: float, limit: int = 300) -> list[Silence]:
         """Przerwy w pisaniu dluzsze niz min_seconds, od najnowszej, razem z wiadomoscia, ktora je przerwala."""
         rows = await self._fetchall(
@@ -261,3 +312,25 @@ class Archive:
             "SELECT hour FROM voice_hours WHERE guild_id = ? AND hour >= ?", (guild_id, int(since // 3600))
         )
         return {int(row[0]) for row in rows}
+
+    # --- prognozy (sobowtor) -------------------------------------------------
+
+    async def save_doubles(self, guild_id: int, entries: Iterable[Entry]) -> None:
+        await self._write(
+            "INSERT OR REPLACE INTO doubles VALUES (?, ?, ?, ?, ?)",
+            [
+                (guild_id, e.day, e.made, json.dumps(e.forecast), json.dumps(e.truth) if e.truth is not None else None)
+                for e in entries
+            ],
+        )
+
+    async def doubles(self, guild_id: int, since_day: int) -> list[Entry]:
+        """Prognozy od podanego dnia, od najstarszej."""
+        rows = await self._fetchall(
+            "SELECT day, made, forecast, truth FROM doubles WHERE guild_id = ? AND day >= ? ORDER BY day",
+            (guild_id, since_day),
+        )
+        return [
+            Entry(day, made, json.loads(forecast), json.loads(truth) if truth else None)
+            for day, made, forecast, truth in rows
+        ]

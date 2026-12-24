@@ -45,6 +45,7 @@ from .persona import (
 )
 from .gallery import Gallery, Picture
 from .ideas import IDEAS_PROMPT, MAX_TOKENS as _IDEAS_MAX_TOKENS, MAX_WAITING, MIN_LORE, build_request, parse_ideas
+from .jobs import Jobs, tracked
 from .llm import GroqService, NoModelError
 from .night import NightModel
 from .logging_setup import setup_logging
@@ -164,8 +165,9 @@ _FONT_LIST = ", ".join(f"{name} ({mood})" for name, (_file, mood) in FONTS.items
 
 _RADIO_MAX_TOKENS = 1100
 _HELP_GROUPS = (
-    ("rozmowa i pamięć", ("pomoc", "pamiec", "tryb", "raport", "radio", "sponsor", "dolacz", "wyjdz", "api")),
+    ("rozmowa i pamięć", ("pomoc", "pamiec", "tryb", "raport", "radio", "sponsor", "dolacz", "wyjdz")),
     ("archiwum i słowa", ("kod", "slownik", "cmentarz", "gramatyka", "rytm", "detonator")),
+    ("stan bota", ("status", "api")),
     ("admin", (
         "pobierz", "noc", "zapomnij", "uczsie", "zbierzobrazki", "nawiedz", "pomysly", "wymysl", "teczka", "dbtest", "eksport",
     )),
@@ -323,6 +325,8 @@ class CipekBot(bridge.Bot):
         self._kranus_cache_time: datetime | None = None
         self.voice_sessions: dict[int, VoiceSession] = {}
         self._ideas_lock = asyncio.Lock()
+        self.jobs = Jobs()
+        self._started_at = time.time()
         self._radio_on: set[int] = set()
         self._radio_next: dict[int, float] = {}
         self.archive = Archive(config.archive_path)
@@ -344,7 +348,9 @@ class CipekBot(bridge.Bot):
                 lines = []
                 for name in names:
                     command = self.get_command(name)
-                    about = (command.help or "").removeprefix("(admin) ") if command is not None else ""
+                    about = (command.help or "") if command is not None else ""
+                    if group == "admin":
+                        about = about.removeprefix("(admin) ")
                     lines.append(f"**/{name}** {about}".strip())
                 embed.add_field(name=group, value="\n".join(lines)[:1024], inline=False)
             embed.set_footer(text="dziala tez z prefiksem !")
@@ -590,6 +596,19 @@ class CipekBot(bridge.Bot):
                 return
             ideas = [idea for idea in await self.memory.get_ideas(ctx.guild.id) if idea[0] in ids]
             await self._show_ideas(ctx, ideas, empty="nic nowego nie wymyśliłem, spróbuj jeszcze raz")
+
+        @self.bridge_command(name="status")
+        async def status(ctx: bridge.BridgeContext) -> None:
+            """(admin) co bot robi teraz w tle, co ma w planie i w kolejkach; widzisz to tylko ty"""
+            if ctx.author.id != self.config.admin_user_id:
+                await ctx.respond("nie dla ciebie", ephemeral=True)
+                return
+            if not ctx.is_app:
+                # odpowiedz na komende z prefiksem widza wszyscy
+                await ctx.respond("użyj /status, wtedy wynik zobaczysz tylko ty")
+                return
+            await ctx.defer(ephemeral=True)
+            await ctx.respond(embed=await self._status_embed(ctx.guild), ephemeral=True)
 
         @self.bridge_command(name="api", aliases=["apiinfo", "requests"])
         async def api(ctx: bridge.BridgeContext) -> None:
@@ -865,6 +884,7 @@ class CipekBot(bridge.Bot):
         embed.set_footer(text="kasowac moze tylko admin bota: /zapomnij <numer> albo /zapomnij wszystko @osoba")
         return embed
 
+    @tracked("pisze raport")
     async def _make_report(self, channel: Any, limit: int) -> list[dict[str, Any]]:
         """Pobiera historie kanalu i zwraca raport jako argumenty dla kolejnych send()."""
         limit = max(10, min(500, int(limit)))
@@ -1787,6 +1807,7 @@ class CipekBot(bridge.Bot):
     async def _before_ideas_watchdog(self) -> None:
         await self.wait_until_ready()
 
+    @tracked("wymyśla pomysły na moduły")
     async def _invent_modules(self, guild_id: int, *, background: bool = False) -> set[int] | None:
         """Wymysla moduly na podstawie pamieci. Zwraca numery nowych; None, gdy pamiec jest za pusta."""
         async with self._ideas_lock:
@@ -1819,6 +1840,89 @@ class CipekBot(bridge.Bot):
                 embed.add_field(name=f"{number}. {title} ({day})", value=body, inline=False)
             embed.set_footer(text="przejrzane odhaczasz przez /pomysly <numer> albo /pomysly wszystko")
             await ctx.respond(embed=embed, ephemeral=True)
+
+    # --- status ----------------------------------------------------------------
+
+    async def _status_embed(self, guild: discord.Guild | None) -> discord.Embed:
+        embed = discord.Embed(
+            title="co robię w tle",
+            description=f"działam od <t:{int(self._started_at)}:R>",
+            color=discord.Color.dark_teal(),
+        )
+        now = [f"⚙️ {name}, od <t:{int(started)}:R>" for name, started in self.jobs.running()]
+        if self._archive_tasks:
+            now.append(f"⚙️ zapisuje obrazki z {len(self._archive_tasks)} wiadomości")
+        now += [f"🔊 siedzi na głosowym {session.channel.name}" for session in self.voice_sessions.values()]
+        sections = [("teraz", now or ["nic, czeka"])]
+
+        broken = [
+            f"⚠️ {name}: pętla stoi" + (", padła na błędzie, szczegóły w logach" if loop.failed() else "")
+            for name, loop, enabled in self._loops() if enabled and (loop.failed() or not loop.is_running())
+        ]
+        if broken:
+            sections.append(("zepsute", broken))
+        if guild is not None:
+            sections.append(("w planie", await self._status_plan(guild)))
+            sections.append(("w kolejkach", await self._status_queues(guild)))
+        done = [
+            f"{'❌' if job.error else '✅'} {job.name}, <t:{int(job.at)}:R>, trwało {self._seconds(job.seconds)}"
+            + (f" ({job.error})" if job.error else "")
+            for job in list(self.jobs.done)[-8:][::-1]
+        ]
+        sections.append(("ostatnio skończone", done or ["od startu jeszcze nic dłuższego"]))
+        if self.llm.night is not None:
+            sections.append(("nocny serwer", [self.llm.night.status()]))
+        for name, lines in sections:
+            embed.add_field(name=name, value="\n".join(lines)[:1024], inline=False)
+        return embed
+
+    @staticmethod
+    def _seconds(seconds: float) -> str:
+        return f"{seconds:.0f} s" if seconds < 120 else f"{seconds / 60:.0f} min"
+
+    def _loops(self) -> list[tuple[str, tasks.Loop, bool]]:
+        """Petle w tle i czy sa wlaczone w ustawieniach."""
+        config = self.config
+        return [
+            ("zaczepki po ciszy", self.idle_watchdog, True),
+            ("losowe zaczepki", self.random_ping_watchdog, True),
+            ("nawiedzenia", self.haunt_watchdog, config.voice_enabled and config.haunt_enabled),
+            ("pomysły", self.ideas_watchdog, config.ideas_enabled),
+            ("archiwum i nocne zadania", self.archive_watchdog, config.archive_enabled),
+            ("opisy obrazków", self.describe_images, config.memes_enabled),
+        ]
+
+    async def _status_plan(self, guild: discord.Guild) -> list[str]:
+        today = f"{_now_local():%Y-%m-%d}"
+        night = self.llm.night
+
+        async def tonight(key: str) -> str:
+            return "dziś już zrobione" if await self.memory.get_setting(key) == today else "czekają na noc"
+
+        lines = []
+        if self.config.ideas_enabled:
+            non_stop = night is not None and night.always()
+            lines.append("pomysły na moduły: " + ("co kwadrans" if non_stop else await tonight(f"ideas:{guild.id}")))
+        if self.config.archive_enabled:
+            lines.append(f"nocne zadania (gwara, słownik, przepowiednia): {await tonight(f'noc:{guild.id}')}")
+            if await self.memory.get_setting(f"kod_czeka:{guild.id}"):
+                lines.append("przepowiednia gotowa, pójdzie, gdy ktoś będzie pisał")
+        ping = self.next_random_ping.get(guild.id)
+        if self.config.random_ping_enabled and ping is not None:
+            lines.append(f"losowa zaczepka <t:{int(ping.timestamp())}:R>")
+        return lines or ["nic"]
+
+    async def _status_queues(self, guild: discord.Guild) -> list[str]:
+        lines = [
+            f"wiadomości do nauki: {len(await self.memory.get_pending(guild.id))}",
+            f"pomysły do przejrzenia: {len(await self.memory.get_ideas(guild.id))}",
+        ]
+        if self.gallery.is_open:
+            pictures, described = await self.gallery.count()
+            lines.append(f"obrazki bez opisu: {pictures - described} z {pictures}")
+        if self.archive.is_open:
+            lines.append(f"archiwum: {(await self.archive.summary(guild.id))[0]} wiadomości")
+        return lines
 
     # --- archiwum ------------------------------------------------------------
 
@@ -1863,6 +1967,7 @@ class CipekBot(bridge.Bot):
             )
         ]
 
+    @tracked("pobiera historię czatu")
     async def _download_history(self, guild: discord.Guild, channels: list[Any], report_channel: Any) -> None:
         """Dociaga stare wiadomosci; kanal przejrzany do konca nastepnym razem tylko do znanych."""
         self._downloading.add(guild.id)
@@ -1942,9 +2047,10 @@ class CipekBot(bridge.Bot):
         if cached is not None and time.time() - cached[0] < 3600:
             return cached[1]
         messages = await self.archive.messages(guild_id)
-        corpus = await asyncio.to_thread(
-            words.Corpus.build, [(m.author_id, m.author, m.at, m.content) for m in messages]
-        )
+        with self.jobs.track("liczy słowa z archiwum"):
+            corpus = await asyncio.to_thread(
+                words.Corpus.build, [(m.author_id, m.author, m.at, m.content) for m in messages]
+            )
         self._corpus[guild_id] = (time.time(), corpus)
         return corpus
 
@@ -1987,6 +2093,7 @@ class CipekBot(bridge.Bot):
         embed.set_footer(text="słowa, których używacie dużo częściej niż reszta Polski; /slownik <słowo> pokaże jedno")
         return embed
 
+    @tracked("pisze definicje do słownika")
     async def _define_words(
         self, guild: discord.Guild, corpus: words.Corpus | None = None, *, background: bool = False
     ) -> dict[str, str]:
@@ -2035,6 +2142,7 @@ class CipekBot(bridge.Bot):
         embed.set_footer(text="wasze słowa, które kiedyś padały często, a od dwóch miesięcy cisza")
         return embed
 
+    @tracked("szuka reguł gwary")
     async def _refresh_grammar(self, guild_id: int, *, judge: bool = False) -> list[dict[str, Any]]:
         """Reguly skryby; judge: model w tle odsiewa przypadki i literowki (werdykty zostaja na zawsze)."""
         corpus = await self._words(guild_id)
@@ -2163,6 +2271,7 @@ class CipekBot(bridge.Bot):
             "file": discord.File(io.BytesIO(image), filename="przepowiednia.png"),
         }
 
+    @tracked("szuka przepowiedni")
     async def _night_prophecy(self, guild: discord.Guild) -> None:
         """Raz na PROPHECY_DAYS dni szuka w nocy imienia obok jakiejs przepowiedni."""
         if self.config.prophecy_days <= 0:
@@ -2359,6 +2468,7 @@ class CipekBot(bridge.Bot):
     async def _before_archive_watchdog(self) -> None:
         await self.wait_until_ready()
 
+    @tracked("nocne zadania")
     async def _night_jobs(self, guild: discord.Guild, now: datetime) -> None:
         """Raz na noc: reguly skryby, definicje do slownika i szukanie przepowiedni."""
         key = f"noc:{guild.id}"
@@ -2435,6 +2545,7 @@ class CipekBot(bridge.Bot):
                 people.append(member)
         return people
 
+    @tracked("nawiedza głosowy")
     async def _haunt(self, guild: discord.Guild, *, min_people: int) -> str:
         """Nawiedza losowy kanal. Zwraca powod, gdy sie nie da."""
         if guild.id in self.voice_sessions:
@@ -2593,6 +2704,7 @@ class CipekBot(bridge.Bot):
         return saved
 
     @tasks.loop(seconds=60)
+    @tracked("opisuje obrazki")
     async def describe_images(self) -> None:
         """Po kilka na minute, zeby nie zapchac darmowego modelu."""
         if time.monotonic() < self._describe_after:
@@ -3005,6 +3117,7 @@ class CipekBot(bridge.Bot):
 
         return people_saved, lore_saved
 
+    @tracked("uczy się z rozmów")
     async def _summarize_recent_messages(self, guild_id: int) -> int:
         if guild_id in self._summarize_inflight or not self.memory.is_open:
             return 0

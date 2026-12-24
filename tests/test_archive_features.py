@@ -309,6 +309,30 @@ class TestBotArchive(unittest.IsolatedAsyncioTestCase):
         prompt = self.requests[0]["messages"][-1]["content"]
         self.assertIn("nikogo nie wymieniaj", prompt)
 
+    async def test_judge_drops_coincidences_and_remembers_verdicts(self) -> None:
+        rules = [
+            words.Rule("koniec", "", "ex", [("hrabia", "hrabiaex"), ("wiec", "wiecex")], 40, {1, 2, 3}),
+            words.Rule("poczatek", "por", "kl", [("porucznik", "klucznik")], 30, {1, 2}),
+            words.Rule("zamiana", "ch", "ff", [("ktorych", "ktoryff")], 20, {1, 2}),
+        ]
+        self.answers = ["1: tak\n2: nie"]
+        with mock.patch("cipereusz_premium.words.scribe_rules", return_value=rules):
+            saved = await self.bot._refresh_grammar(GUILD, judge=True)
+            self.assertEqual([rule["examples"][0] for rule in saved], ["hrabiaex", "ktoryff"])
+            self.assertEqual([rule["judged"] for rule in saved], [True, False])
+            self.assertIn("porucznik → klucznik", self.requests[0]["messages"][-1]["content"])
+
+            self.answers = ["1: nie"]
+            saved = await self.bot._refresh_grammar(GUILD, judge=True)
+            self.assertEqual([rule["examples"][0] for rule in saved], ["hrabiaex"])
+            # o pierwsze dwie juz nie pyta
+            self.assertNotIn("hrabia", self.requests[1]["messages"][-1]["content"])
+
+            # w dzien bez sedziego, werdykty dalej obowiazuja
+            saved = await self.bot._refresh_grammar(GUILD)
+            self.assertEqual(len(self.requests), 2)
+            self.assertEqual([rule["examples"][0] for rule in saved], ["hrabiaex"])
+
     async def test_forget_command_path_clears_archive(self) -> None:
         await self.bot.archive.add([row(1, ZENOBI, 1, "a"), row(2, KLAKSON, 2, "b")])
         self.assertEqual(await self.bot.archive.forget_user(ZENOBI.id), 1)

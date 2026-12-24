@@ -2692,9 +2692,9 @@ class CipekBot(bridge.Bot):
         )
 
     async def _seismo_alarm(self, guild: discord.Guild) -> bool:
-        """Duzy wstrzas oglasza na czacie, najwyzej raz na dobe."""
+        """Wyjatkowy wstrzas oglasza na czacie, kilka razy w roku."""
         key = f"sejsmograf:{guild.id}"
-        if time.time() - float(await self.memory.get_setting(key) or 0) < 86400:
+        if time.time() - float(await self.memory.get_setting(key) or 0) < seismo.ALARM_GAP_DAYS * 86400:
             return False
         result = await self._seismo_study(guild.id)
         if result is None:
@@ -2702,7 +2702,7 @@ class CipekBot(bridge.Bot):
         # dwa okna, bo petla moze sie spoznic i jedno przeskoczyc
         tremors = await self._seismo_tremors(guild.id, result, 2)
         big = max(tremors, key=lambda tremor: tremor.magnitude, default=None)
-        if big is None or big.magnitude < seismo.BIG:
+        if big is None or big.magnitude < result.alarm:
             return False
         channel = self.get_channel(self.config.random_channel_id) if self.config.random_channel_id else None
         channel = channel or self.get_channel(self._last_channel.get(guild.id, 0)) or self._pick_text_channel(guild)
@@ -2712,7 +2712,7 @@ class CipekBot(bridge.Bot):
         await channel.send(
             "🌋 **trzęsienie czatu!** nagle piszecie dużo więcej niż zwykle o tej porze.\n"
             f"magnituda {self._tremor_text(big)}\n"
-            "magnituda to siła wstrząsu (5 zdarza się tu średnio raz na miesiąc), epicentrum to kanał, "
+            "magnituda to siła wstrząsu (5 zdarza się tu średnio raz na miesiąc, taki jak ten kilka razy w roku), epicentrum to kanał, "
             "na którym pisano najwięcej. wykres i reszta: /sejsmograf"
         )
         log.info("sejsmograf: gildia=%s alarm %.1f", guild.id, big.magnitude)

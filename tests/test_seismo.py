@@ -51,6 +51,12 @@ class TestSeismo(unittest.TestCase):
         big = [t for t in result.tremors(windows) if t.magnitude >= seismo.BIG and t.slot in result.mainshocks]
         self.assertEqual(len(big), 10)
 
+    def test_alarm_level_is_reached_three_times_a_year(self) -> None:
+        windows = bursts(365)
+        result = seismo.study(windows, START, START + 365 * DAY, UTC)
+        loud = [t for t in result.tremors(windows) if t.magnitude >= result.alarm and t.slot in result.mainshocks]
+        self.assertEqual(len(loud), 3)
+
     def test_the_same_traffic_is_a_tremor_only_when_unusual(self) -> None:
         # w poludnie zawsze 20 wiadomosci, w nocy nic
         windows = {START + day * DAY + 72: {5: 20} for day in range(60)}
@@ -149,20 +155,28 @@ class TestBotSeismo(unittest.IsolatedAsyncioTestCase):
         for day in range(60, 1, -1):
             await self.write(self.end - day * DAY, 5 + day % 20)
 
-    async def test_big_tremor_is_announced_once_a_day_without_names(self) -> None:
+    async def test_big_tremor_is_announced_rarely_and_without_names(self) -> None:
         await self.history()
         self.assertFalse(await self.bot._seismo_alarm(self.guild))
         await self.write(self.end - 1, 200, channel=77)
         self.assertTrue(await self.bot._seismo_alarm(self.guild))
         self.assertFalse(await self.bot._seismo_alarm(self.guild))
         self.assertEqual(len(self.channel.sent), 1)
+        key = f"sejsmograf:{GUILD}"
+        for days, announced in ((59, False), (61, True)):
+            await self.bot.memory.set_setting(key, str(time.time() - days * 86400))
+            self.assertEqual(await self.bot._seismo_alarm(self.guild), announced)
         self.assertIn("epicentrum <#77>", self.channel.sent[0])
         self.assertNotIn(ZENOBI.display_name, self.channel.sent[0])
         self.assertIn("magnituda to siła wstrząsu", self.channel.sent[0])
 
-    async def test_small_tremor_stays_silent(self) -> None:
+    async def test_monthly_tremor_stays_silent(self) -> None:
         await self.history()
-        await self.write(self.end - 1, 8)
+        await self.write(self.end - 30 * DAY - 40, 100)
+        await self.write(self.end - 1, 30)
+        # silniejszy niz co miesiac, ale daleko mu do rekordu
+        result = await self.bot._seismo_study(GUILD)
+        self.assertGreater((await self.bot._seismo_tremors(GUILD, result, 2))[0].magnitude, seismo.BIG)
         self.assertFalse(await self.bot._seismo_alarm(self.guild))
         self.assertEqual(self.channel.sent, [])
 

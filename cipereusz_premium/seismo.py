@@ -28,6 +28,9 @@ MIN_DAYS = 30
 # tyle odchylen od normy to juz wstrzas, ponizej jest szum
 TREMOR = 3.0
 BIG = 5.0
+# sam z siebie bot odzywa sie przy wstrzasie, jaki zdarza sie raz na tyle dni, i nie czesciej niz co ALARM_GAP_DAYS
+ALARM_EVERY_DAYS = 120
+ALARM_GAP_DAYS = 60
 # wstrzas glowny: najsilniejszy w promieniu trzech godzin; slabsze obok to wstrzasy wtorne
 AFTERSHOCK_SLOTS = 18
 # po trzesieniu Ziemi czat ma tyle czasu, zeby sie "zatrzasc"
@@ -90,6 +93,8 @@ class Study:
     norms: tuple[float, ...]
     # amplituda wstrzasu o magnitudzie 5
     monthly: float
+    # od tej magnitudy bot pisze sam
+    alarm: float
     b: float | None
     decay: Decay | None
     mainshocks: tuple[int, ...]
@@ -103,8 +108,7 @@ class Study:
         strength = _amplitude(messages, norm)
         if strength < TREMOR:
             return None
-        magnitude = BIG + math.log10(strength / self.monthly)
-        return Tremor(slot, magnitude, messages, norm, max(channels, key=lambda channel: channels[channel]))
+        return Tremor(slot, _magnitude(strength, self.monthly), messages, norm, max(channels, key=lambda channel: channels[channel]))
 
     def tremors(self, windows: Mapping[int, Mapping[int, int]]) -> list[Tremor]:
         found = (self.tremor(slot, channels) for slot, channels in sorted(windows.items()))
@@ -118,6 +122,10 @@ def _hour(slot: int, tz: tzinfo) -> int:
 def _amplitude(messages: float, norm: float) -> float:
     """O ile odchylen ruch jest nad norma; +1, zeby jedna wiadomosc w martwej godzinie nie byla katastrofa."""
     return (messages - norm) / math.sqrt(norm + 1)
+
+
+def _magnitude(strength: float, monthly: float) -> float:
+    return BIG + math.log10(strength / monthly)
 
 
 def study(windows: Mapping[int, Mapping[int, int]], start: int, end: int, tz: tzinfo) -> Study | None:
@@ -140,10 +148,11 @@ def study(windows: Mapping[int, Mapping[int, int]], start: int, end: int, tz: tz
     if len(main) < months:
         return None
     monthly = strengths[main[months - 1]]
+    rare = strengths[main[max(1, round(days / ALARM_EVERY_DAYS)) - 1]]
     excess = [total - norms[hour] for total, hour in zip(totals, hours)]
     strong = [index for index in main if strengths[index] >= monthly / math.sqrt(10)]
     return Study(
-        start, days, norms, monthly, _b_value(strengths), _decay(excess, strong),
+        start, days, norms, monthly, _magnitude(rare, monthly), _b_value(strengths), _decay(excess, strong),
         tuple(start + index for index in main), tz,
     )
 

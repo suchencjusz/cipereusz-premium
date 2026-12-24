@@ -96,6 +96,7 @@ class BotConfig:
     night_llm_key: str
     night_hours: tuple[int, int] | None
     night_always_until: datetime | None
+    night_think: str
     night_wake_mac: str
     night_wake_address: str
     memory_pending_cap: int
@@ -235,6 +236,7 @@ def load_config() -> BotConfig:
         night_llm_key=os.getenv("NIGHT_LLM_KEY", "").strip(),
         night_hours=parse_hours(os.getenv("NIGHT_HOURS", "3-9")),
         night_always_until=parse_until(os.getenv("NIGHT_ALWAYS_UNTIL", "")),
+        night_think=os.getenv("NIGHT_THINK", "").strip().lower(),
         night_wake_mac=os.getenv("NIGHT_WAKE_MAC", "").strip(),
         night_wake_address=os.getenv("NIGHT_WAKE_ADDRESS", "").strip() or "255.255.255.255",
         haunt_min_days=max(0.5, float(os.getenv("HAUNT_MIN_DAYS", "3"))),

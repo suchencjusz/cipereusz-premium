@@ -39,6 +39,15 @@ def setup_logging(level: str = "INFO", log_file: str | None = None) -> None:
         file_handler.setFormatter(formatter)
         root.addHandler(file_handler)
 
+        # rozumowanie nocnego modelu osobno, bez konsoli
+        thoughts = logging.getLogger("mysli")
+        thoughts.propagate = False
+        thoughts_handler = logging.handlers.RotatingFileHandler(
+            path.with_name("mysli.log"), maxBytes=5_000_000, backupCount=2, encoding="utf-8"
+        )
+        thoughts_handler.setFormatter(formatter)
+        thoughts.addHandler(thoughts_handler)
+
     # biblioteka discord.py jest bardzo gadatliwa ponizej WARNING (heartbeaty itp)
     logging.getLogger("discord").setLevel(logging.WARNING)
     logging.getLogger("discord.http").setLevel(logging.WARNING)

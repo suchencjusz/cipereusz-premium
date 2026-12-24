@@ -180,7 +180,7 @@ _RADIO_MAX_TOKENS = 1100
 _HELP_GROUPS = (
     ("rozmowa i pamięć", ("pomoc", "pamiec", "tryb", "raport", "radio", "sponsor", "dolacz", "wyjdz")),
     ("archiwum i słowa", ("kod", "slownik", "cmentarz", "gramatyka", "rytm", "detonator")),
-    ("stan bota", ("status", "api")),
+    ("stan bota", ("status", "mysli", "api")),
     ("admin", (
         "pobierz", "analiza", "sql", "noc", "zapomnij", "uczsie", "zbierzobrazki", "nawiedz", "pomysly", "wymysl", "teczka", "dbtest", "eksport",
     )),
@@ -337,6 +337,7 @@ class CipekBot(bridge.Bot):
             self.llm.night = NightModel(
                 config.night_llm_url, config.night_llm_model, config.night_hours, _now_local,
                 always_until=config.night_always_until, api_key=config.night_llm_key, wake_mac=config.night_wake_mac, wake_address=config.night_wake_address,
+                think=config.night_think,
             )
         self.stt = SpeechToText(config, self.llm)
         self.tts = TextToSpeech(config)
@@ -645,6 +646,34 @@ class CipekBot(bridge.Bot):
                 return
             await ctx.defer(ephemeral=True)
             await ctx.respond(embed=await self._status_embed(ctx.guild), ephemeral=True)
+
+        @self.bridge_command(name="mysli")
+        @bridge.bridge_option("numer", int, required=False, default=1, description="1 = ostatnia, 2 = przedostatnia...")
+        async def mysli(ctx: bridge.BridgeContext, numer: int = 1) -> None:
+            """(admin) co nocny model kminil, zanim odpowiedzial; widzisz to tylko ty"""
+            if ctx.author.id != self.config.admin_user_id:
+                await ctx.respond("nie dla ciebie", ephemeral=True)
+                return
+            if not ctx.is_app:
+                await ctx.respond("użyj /mysli, wtedy wynik zobaczysz tylko ty")
+                return
+            night = self.llm.night
+            if night is None or not night.think:
+                await ctx.respond("model odpowiada bez myślenia; włącz NIGHT_THINK=low w .env", ephemeral=True)
+                return
+            if not 1 <= numer <= len(night.thoughts):
+                await ctx.respond(f"zapisanych myśli od startu: {len(night.thoughts)}", ephemeral=True)
+                return
+            thought = night.thoughts[-numer]
+            embed = discord.Embed(
+                title=f"🧠 {thought.at:%d.%m %H:%M}, {self._seconds(thought.seconds)}",
+                description=thought.text[:3500],
+                color=discord.Color.dark_teal(),
+            )
+            embed.set_footer(text=f"zadanie: {thought.task}")
+            full = f"ZADANIE: {thought.task}\n\nMYŚLI:\n{thought.text}\n\nODPOWIEDŹ:\n{thought.answer}\n"
+            file = discord.File(io.BytesIO(full.encode()), filename="mysli.txt")
+            await ctx.respond(embed=embed, file=file, ephemeral=True)
 
         @self.bridge_command(name="api", aliases=["apiinfo", "requests"])
         async def api(ctx: bridge.BridgeContext) -> None:
@@ -1918,8 +1947,10 @@ class CipekBot(bridge.Bot):
             try:
                 if len(await self.memory.get_ideas(guild.id)) >= _IDEAS_NON_STOP_MAX:
                     continue
-                ids = await self._invent_modules(guild.id, background=True)
+                ids = await self._invent_modules(guild.id, background=True, cloud=False)
                 log.info("pomysly bez przerwy: gildia=%s nowych=%d", guild.id, len(ids or ()))
+            except NoModelError as exc:
+                log.warning("pomysly bez przerwy: %s", exc)
             except Exception:
                 log.exception("pomysly nieudane (gildia=%s)", guild.id)
 
@@ -1928,7 +1959,7 @@ class CipekBot(bridge.Bot):
         await self.wait_until_ready()
 
     @tracked("wymyśla pomysły na moduły")
-    async def _invent_modules(self, guild_id: int, *, background: bool = False) -> set[int] | None:
+    async def _invent_modules(self, guild_id: int, *, background: bool = False, cloud: bool = True) -> set[int] | None:
         """Wymysla moduly z wylosowanych klockow, z pamiecia jako przyprawa. Zwraca numery nowych; None, gdy pamiec jest za pusta."""
         async with self._ideas_lock:
             entries = await self.memory.sample_lore(guild_id, newest=8, older=8)
@@ -1943,7 +1974,7 @@ class CipekBot(bridge.Bot):
             abilities = f"{ABILITIES}\n- komendy: {', '.join(sorted(command.name for command in self.commands))}"
             request = build_request(memories, abilities, (await self.memory.idea_titles(guild_id))[-60:], pieces())
             script = await self.llm.write_script(
-                IDEAS_PROMPT, request, _IDEAS_MAX_TOKENS, patient=True, background=background
+                IDEAS_PROMPT, request, _IDEAS_MAX_TOKENS, patient=True, background=background, cloud=cloud
             )
             return set(await self.memory.add_ideas(guild_id, parse_ideas(script)))
 

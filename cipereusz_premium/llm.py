@@ -12,6 +12,7 @@ from typing import Any
 import openai
 from groq import AsyncGroq, RateLimitError
 
+from .night import NightModel
 from .persona import MEMORY_EXTRACTION_PERSONA, REPORT_PERSONA
 from .text import clean_reply, strip_think
 from .tools import ToolRegistry
@@ -257,6 +258,8 @@ class GroqService:
         self._paused_until: dict[str, float] = {}
         self.tools = tools
         self.stats = ApiStats()
+        # wlasny serwer w sieci domowej do roboty w tle, tylko w nocy
+        self.night: NightModel | None = None
 
     def _accumulate_usage(self, usage: Any | None) -> None:
         if not usage:
@@ -298,7 +301,7 @@ class GroqService:
         chat = self._free_models(self.openrouter_model)
         images = self._free_models(self.openrouter_vision_model, vision=True)
         chain = dict.fromkeys(filter(None, (*chat, *images, self.chat_model, self.fallback_model, *self._paid_models())))
-        lines = []
+        lines = [self.night.status()] if self.night is not None else []
         for model in chain:
             keys = (model, _ALL_FREE) if model.endswith(_ALL_FREE) else (model,)
             left = max(self._paused_until.get(key, 0.0) for key in keys) - time.monotonic()
@@ -630,11 +633,19 @@ class GroqService:
         return " ".join(strip_think(response.choices[0].message.content or "").split())[:400]
 
     async def write_script(
-        self, system_prompt: str, user_prompt: str, max_tokens: int, *, patient: bool = False
+        self, system_prompt: str, user_prompt: str, max_tokens: int, *, patient: bool = False, background: bool = False
     ) -> str:
-        """Dluzszy tekst z podzialem na linie (generate_reply skleja wszystko w jedna)."""
+        """Dluzszy tekst z podzialem na linie (generate_reply skleja wszystko w jedna).
+
+        background: nikt nie czeka, wiec w nocy pisze wlasny serwer, a gdy nie odpowiada, chmura.
+        """
         self.stats.chat_requests += 1
         messages = [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}]
+        if background and self.night is not None and await self.night.ready():
+            try:
+                return await self.night.ask(messages, max_tokens, temperature=0.9)
+            except Exception as exc:
+                log.warning("noc: %s nie odpowiedzial, pisze chmura: %s", self.night.model, str(exc)[:300] or type(exc).__name__)
         try:
             response, used_model = await self._create(
                 self.chat_model, max_tokens, patient=patient, messages=messages, temperature=0.9

@@ -31,7 +31,7 @@ cipereusz-premium = "cipereusz_premium.__main__:main"
 include-package-data = true
 
 [tool.setuptools.package-data]
-cipereusz_premium = ["fonts/*"]
+cipereusz_premium = ["fonts/*", "dane/*"]
 
 [tool.setuptools.packages.find]
 include = ["cipereusz_premium*"]

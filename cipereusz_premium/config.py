@@ -3,6 +3,8 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
+from .night import parse_hours
+
 
 def _env_list(name: str, default: str) -> tuple[str, ...]:
     """Lista po przecinku; pusta wartosc w .env wylacza domyslna."""
@@ -81,6 +83,19 @@ class BotConfig:
     haunt_enabled: bool
     haunt_min_days: float
     ideas_enabled: bool
+    archive_enabled: bool
+    archive_path: str
+    tape_enabled: bool
+    detonator_enabled: bool
+    rhythm_enabled: bool
+    prophecy_days: float
+    scribe_enabled: bool
+    night_llm_url: str
+    night_llm_model: str
+    night_llm_key: str
+    night_hours: tuple[int, int] | None
+    night_wake_mac: str
+    night_wake_address: str
     memory_pending_cap: int
     log_level: str
     log_file: str
@@ -131,6 +146,10 @@ def load_config() -> BotConfig:
 
     images_dir = os.getenv("IMAGES_DIR", "").strip() or os.path.join(
         os.path.dirname(database_path) or ".", "obrazki"
+    )
+
+    archive_path = os.getenv("ARCHIVE_PATH", "").strip() or os.path.join(
+        os.path.dirname(database_path) or ".", "archiwum.sqlite3"
     )
 
     memory_pending_cap = int(os.getenv("MEMORY_PENDING_CAP", "300"))
@@ -202,6 +221,19 @@ def load_config() -> BotConfig:
         voice_tts_model_dir=os.path.join(os.path.dirname(database_path) or ".", "piper"),
         haunt_enabled=_env_bool("HAUNT_ENABLED", True),
         ideas_enabled=_env_bool("IDEAS_ENABLED", True),
+        archive_enabled=_env_bool("ARCHIVE_ENABLED", True),
+        archive_path=archive_path,
+        tape_enabled=_env_bool("TAPE_ENABLED", True),
+        detonator_enabled=_env_bool("DETONATOR_ENABLED", True),
+        rhythm_enabled=_env_bool("RHYTHM_ENABLED", True),
+        prophecy_days=max(0.0, float(os.getenv("PROPHECY_DAYS", "7"))),
+        scribe_enabled=_env_bool("SCRIBE_ENABLED", True),
+        night_llm_url=os.getenv("NIGHT_LLM_URL", "").strip(),
+        night_llm_model=os.getenv("NIGHT_LLM_MODEL", "").strip(),
+        night_llm_key=os.getenv("NIGHT_LLM_KEY", "").strip(),
+        night_hours=parse_hours(os.getenv("NIGHT_HOURS", "3-9")),
+        night_wake_mac=os.getenv("NIGHT_WAKE_MAC", "").strip(),
+        night_wake_address=os.getenv("NIGHT_WAKE_ADDRESS", "").strip() or "255.255.255.255",
         haunt_min_days=max(0.5, float(os.getenv("HAUNT_MIN_DAYS", "3"))),
         memory_pending_cap=memory_pending_cap,
         log_level=log_level,

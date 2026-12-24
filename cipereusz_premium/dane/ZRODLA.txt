@@ -1,0 +1,10 @@
+pan_tadeusz.txt.gz
+  Adam Mickiewicz, "Pan Tadeusz", tekst z Wolnych Lektur (https://wolnelektury.pl/katalog/lektura/pan-tadeusz).
+  Utwor jest w domenie publicznej. Bez przypisow i stopki.
+  Bot szuka w nim tych samych "przepowiedni" co w czacie (/kod) i porownuje z nim przekrecanie slow (/gramatyka).
+
+slowa_pl.tsv.gz
+  40 tys. najczestszych slow polskich z napisow filmowych (OpenSubtitles 2018), bez polskich znakow, z liczba wystapien.
+  Zrodlo: Hermit Dave, FrequencyWords (https://github.com/hermitdave/FrequencyWords), tresc na licencji CC BY-SA 4.0;
+  ten plik jest jej przerobka i obowiazuje go ta sama licencja.
+  Sluzy za "normalna polszczyzne": /slownik i /gramatyka pokazuja to, czego u was jest duzo wiecej niz w niej.

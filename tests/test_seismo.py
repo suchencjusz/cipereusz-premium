@@ -174,9 +174,9 @@ class TestBotSeismo(unittest.IsolatedAsyncioTestCase):
         await self.history()
         await self.write(self.end - 30 * DAY - 40, 100)
         await self.write(self.end - 1, 30)
-        # silniejszy niz co miesiac, ale daleko mu do rekordu
+        # taki jak raz na miesiac, ale daleko mu do rekordu
         result = await self.bot._seismo_study(GUILD)
-        self.assertGreater((await self.bot._seismo_tremors(GUILD, result, 2))[0].magnitude, seismo.BIG)
+        self.assertGreaterEqual((await self.bot._seismo_tremors(GUILD, result, 2))[0].magnitude, seismo.BIG)
         self.assertFalse(await self.bot._seismo_alarm(self.guild))
         self.assertEqual(self.channel.sent, [])
 

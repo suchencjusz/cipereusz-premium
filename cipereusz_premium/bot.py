@@ -46,6 +46,7 @@ from .persona import (
 from .gallery import Gallery, Picture
 from .ideas import IDEAS_PROMPT, MAX_TOKENS as _IDEAS_MAX_TOKENS, MAX_WAITING, MIN_LORE, build_request, parse_ideas
 from .llm import GroqService, NoModelError
+from .night import NightModel
 from .logging_setup import setup_logging
 from .memes import ANIMATIONS, DEFAULT_FONT, FONTS, parse_meme_line, render_meme, thumbnail
 from .memory import LoreEntry, MemoryStore, MessageRecord
@@ -162,6 +163,7 @@ _FONT_LIST = ", ".join(f"{name} ({mood})" for name, (_file, mood) in FONTS.items
 
 
 _RADIO_MAX_TOKENS = 1100
+_NIGHT_TEST = "Napisz po polsku trzy krótkie, śmieszne zdania o kebabie o czwartej nad ranem."
 _DEFINE_PROMPT = """
 Jesteś redaktorem bardzo poważnego Słownika Języka Serwera. Dostajesz słowa z czatu grupy znajomych i kilka
 wiadomości, w których padły. Dla każdego słowa napisz jedną linijkę dokładnie w postaci:
@@ -269,6 +271,11 @@ class CipekBot(bridge.Bot):
             openrouter_paid_models=config.openrouter_paid_models,
             reply_wait=config.reply_wait,
         )
+        if config.night_llm_url and config.night_llm_model and config.night_hours:
+            self.llm.night = NightModel(
+                config.night_llm_url, config.night_llm_model, config.night_hours, lambda: _now_local().hour,
+                api_key=config.night_llm_key, wake_mac=config.night_wake_mac, wake_address=config.night_wake_address,
+            )
         self.stt = SpeechToText(config, self.llm)
         self.tts = TextToSpeech(config)
         self.recent_messages: dict[int, deque[MessageRecord]] = defaultdict(
@@ -308,7 +315,7 @@ class CipekBot(bridge.Bot):
         @self.bridge_command(name="pomoc", aliases=["komendy", "help"])
         async def pomoc(ctx: bridge.BridgeContext) -> None:
             embed = discord.Embed(title="komendy", color=discord.Color.dark_teal())
-            embed.add_field(name="info", value="/pomoc /pamiec [@ktos] /zapomnij (admin) /teczka /api /tryb [nowy] (zmienia admin) /dbtest /uczsie /zbierzobrazki /dolacz /wyjdz /radio /sponsor /nawiedz (admin) /pomysly /wymysl (admin) /eksport /raport", inline=False)
+            embed.add_field(name="info", value="/pomoc /pamiec [@ktos] /zapomnij (admin) /teczka /api /tryb [nowy] (zmienia admin) /dbtest /uczsie /zbierzobrazki /dolacz /wyjdz /radio /sponsor /nawiedz (admin) /pomysly /wymysl (admin) /noc (admin) /eksport /raport", inline=False)
             embed.add_field(name="archiwum", value="/pobierz (admin) /kod /slownik /cmentarz /gramatyka /rytm /detonator", inline=False)
             embed.set_footer(text="dziala tez z prefiksem !")
             await ctx.respond(embed=embed)
@@ -659,6 +666,34 @@ class CipekBot(bridge.Bot):
             task = asyncio.create_task(self._download_history(ctx.guild, channels, ctx.channel))
             self._archive_tasks.add(task)
             task.add_done_callback(self._archive_tasks.discard)
+
+        @self.bridge_command(name="noc")
+        async def noc(ctx: bridge.BridgeContext) -> None:
+            """(admin) stan nocnego serwera i probne zapytanie z pomiarem predkosci"""
+            if ctx.author.id != self.config.admin_user_id:
+                await ctx.respond("nie dla ciebie", ephemeral=True)
+                return
+            night = self.llm.night
+            if night is None:
+                await ctx.respond("nocny serwer wyłączony: ustaw NIGHT_LLM_URL i NIGHT_LLM_MODEL", ephemeral=True)
+                return
+            await ctx.defer(ephemeral=True)
+            if not await night.ping():
+                night.wake()
+                await ctx.respond(f"{night.status()}\n`{night.url}` {night.last_reason}", ephemeral=True)
+                return
+            started = time.monotonic()
+            try:
+                text = await night.ask([{"role": "user", "content": _NIGHT_TEST}], 200)
+            except Exception:
+                await ctx.respond(f"serwer odpowiada, ale model nie: {night.last_reason}", ephemeral=True)
+                return
+            await ctx.respond(
+                f"{night.status()}\nodpowiedź w {time.monotonic() - started:.0f} s "
+                f"({night.last_speed:.1f} tok/s, razem z wczytaniem modelu i czytaniem pytania):\n"
+                f">>> {truncate_words(text, 1500)}",
+                ephemeral=True,
+            )
 
         @self.bridge_command(name="kod")
         @bridge.bridge_option("slowo1", str, description="slowo, ktore szukam co k-ta litere")
@@ -1032,6 +1067,8 @@ class CipekBot(bridge.Bot):
 
         await self.memory.close()
         await self.archive.close()
+        if self.llm.night is not None:
+            await self.llm.night.client.close()
         await super().close()
 
     async def on_voice_state_update(
@@ -1676,9 +1713,9 @@ class CipekBot(bridge.Bot):
 
     @tasks.loop(minutes=15)
     async def ideas_watchdog(self) -> None:
-        """Raz na dobe o 4 w nocy; gdy modele leza, probuje co kwadrans do 8."""
+        """Raz na dobe o 4 w nocy (z nocnym serwerem w jego godzinach); gdy modele leza, probuje co kwadrans."""
         today = f"{_now_local():%Y-%m-%d}"
-        if not 4 <= _now_local().hour < 8:
+        if not self._night_window(4, 8) or not await self._night_turn():
             return
         for guild in self.guilds:
             try:
@@ -1686,7 +1723,7 @@ class CipekBot(bridge.Bot):
                 if await self.memory.get_setting(key) == today:
                     continue
                 if len(await self.memory.get_ideas(guild.id)) < MAX_WAITING:
-                    ids = await self._invent_modules(guild.id)
+                    ids = await self._invent_modules(guild.id, background=True)
                     log.info("pomysly: gildia=%s nowych=%d", guild.id, len(ids or ()))
                 await self.memory.set_setting(key, today)
             except Exception:
@@ -1696,7 +1733,7 @@ class CipekBot(bridge.Bot):
     async def _before_ideas_watchdog(self) -> None:
         await self.wait_until_ready()
 
-    async def _invent_modules(self, guild_id: int) -> set[int] | None:
+    async def _invent_modules(self, guild_id: int, *, background: bool = False) -> set[int] | None:
         """Wymysla moduly na podstawie pamieci. Zwraca numery nowych; None, gdy pamiec jest za pusta."""
         async with self._ideas_lock:
             entries = await self.memory.sample_lore(guild_id)
@@ -1710,7 +1747,9 @@ class CipekBot(bridge.Bot):
                 memories.append(f"[{entry.date}] {f'({who}) ' if who else ''}{entry.text}")
             abilities = f"{ABILITIES}\n- komendy: {', '.join(sorted(command.name for command in self.commands))}"
             request = build_request(memories, abilities, (await self.memory.idea_titles(guild_id))[-60:])
-            script = await self.llm.write_script(IDEAS_PROMPT, request, _IDEAS_MAX_TOKENS, patient=True)
+            script = await self.llm.write_script(
+                IDEAS_PROMPT, request, _IDEAS_MAX_TOKENS, patient=True, background=background
+            )
             return set(await self.memory.add_ideas(guild_id, parse_ideas(script)))
 
     async def _show_ideas(
@@ -1894,7 +1933,9 @@ class CipekBot(bridge.Bot):
         embed.set_footer(text="słowa, których używacie dużo częściej niż reszta Polski; /slownik <słowo> pokaże jedno")
         return embed
 
-    async def _define_words(self, guild: discord.Guild, corpus: words.Corpus | None = None) -> dict[str, str]:
+    async def _define_words(
+        self, guild: discord.Guild, corpus: words.Corpus | None = None, *, background: bool = False
+    ) -> dict[str, str]:
         """Definicje slow serwera; brakujace dopisuje model (jedno zapytanie na kilka slow)."""
         key = f"slownik:{guild.id}"
         definitions: dict[str, str] = json.loads(await self.memory.get_setting(key) or "{}")
@@ -1907,7 +1948,7 @@ class CipekBot(bridge.Bot):
             for entry in missing[:8]
         )
         try:
-            answer = await self.llm.write_script(_DEFINE_PROMPT, request, 700)
+            answer = await self.llm.write_script(_DEFINE_PROMPT, request, 700, background=background)
         except _NO_MODEL:
             log.warning("slownik: zaden model nie napisal definicji", exc_info=True)
             return definitions
@@ -2217,8 +2258,9 @@ class CipekBot(bridge.Bot):
         for guild in self.guilds:
             try:
                 await self._note_voice(guild)
-                if 2 <= now.hour < 6:
-                    await self._night_jobs(guild, now)
+                if self._night_window(2, 6):
+                    if await self._night_turn():
+                        await self._night_jobs(guild, now)
                 elif self.config.random_ping_start_hour <= now.hour <= self.config.random_ping_end_hour:
                     await self._post_prophecy(guild)
                     if self.config.rhythm_enabled:
@@ -2242,8 +2284,19 @@ class CipekBot(bridge.Bot):
         await self.memory.set_setting(key, f"{now:%Y-%m-%d}")
         if self.config.scribe_enabled:
             await self._refresh_grammar(guild.id)
-        await self._define_words(guild)
+        await self._define_words(guild, background=True)
         await self._night_prophecy(guild)
+
+    def _night_window(self, start: int, end: int) -> bool:
+        """Pora na robote w tle: godziny nocnego serwera, a bez niego podane."""
+        if self.llm.night is not None:
+            return self.llm.night.is_night()
+        return start <= _now_local().hour < end
+
+    async def _night_turn(self) -> bool:
+        """Nocny serwer odpowiada albo zostala ostatnia godzina i robote przejmuje chmura."""
+        night = self.llm.night
+        return night is None or await night.ready() or night.last_hour()
 
     # --- nawiedzenia ---------------------------------------------------------
 

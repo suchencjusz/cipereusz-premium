@@ -62,6 +62,7 @@ class ToolContext:
     guild_id: int
     channel_id: int
     target_user_id: int
+    # kanal, na ktory pojdzie odpowiedz: od niego zalezy, co wolno pokazac
     channel: Any = None
     ping_used: bool = False
     image_url: str = ""

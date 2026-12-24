@@ -220,6 +220,14 @@ class Gallery:
         scored.sort(key=lambda item: item[0], reverse=True)
         return [picture for _score, picture in scored]
 
+    async def recent(self, guild_id: int, days: int) -> list[Picture]:
+        """Obrazki wyslane w ostatnich dniach, od najnowszego."""
+        since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        rows = await self.store._fetchall(
+            "SELECT * FROM images WHERE guild_id = ? AND created_at >= ? ORDER BY created_at DESC", (str(guild_id), since)
+        )
+        return [self._to_picture(row) for row in rows]
+
     async def mark_used(self, picture_id: int) -> None:
         async with self.store._lock:
             await self.store._db.execute("UPDATE images SET last_used_at = ? WHERE id = ?", (_now(), picture_id))

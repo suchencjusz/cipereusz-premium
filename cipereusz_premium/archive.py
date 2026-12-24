@@ -193,6 +193,20 @@ class Archive:
         )
         return {int(hour): (int(count), int(people)) for hour, count, people in rows}
 
+    async def windows(self, guild_id: int, seconds: int, since: float, until: float) -> dict[int, dict[int, int]]:
+        """Dla kazdego okna (czas // seconds), w ktorym ktos pisal: ile wiadomosci na ktorym kanale."""
+        rows = await self._fetchall(
+            """
+            SELECT CAST(at / ? AS INTEGER) AS slot, channel_id, COUNT(*)
+            FROM messages WHERE guild_id = ? AND at >= ? AND at < ? GROUP BY slot, channel_id
+            """,
+            (seconds, guild_id, since, until),
+        )
+        windows: dict[int, dict[int, int]] = {}
+        for slot, channel_id, count in rows:
+            windows.setdefault(int(slot), {})[int(channel_id)] = int(count)
+        return windows
+
     async def silences(self, guild_id: int, min_seconds: float, before: float, limit: int = 300) -> list[Silence]:
         """Przerwy w pisaniu dluzsze niz min_seconds, od najnowszej, razem z wiadomoscia, ktora je przerwala."""
         rows = await self._fetchall(

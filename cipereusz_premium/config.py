@@ -89,6 +89,7 @@ class BotConfig:
     tape_enabled: bool
     detonator_enabled: bool
     rhythm_enabled: bool
+    seismograph_enabled: bool
     prophecy_days: float
     scribe_enabled: bool
     night_llm_url: str
@@ -229,6 +230,7 @@ def load_config() -> BotConfig:
         tape_enabled=_env_bool("TAPE_ENABLED", True),
         detonator_enabled=_env_bool("DETONATOR_ENABLED", True),
         rhythm_enabled=_env_bool("RHYTHM_ENABLED", True),
+        seismograph_enabled=_env_bool("SEISMOGRAPH_ENABLED", True),
         prophecy_days=max(0.0, float(os.getenv("PROPHECY_DAYS", "7"))),
         scribe_enabled=_env_bool("SCRIBE_ENABLED", True),
         night_llm_url=os.getenv("NIGHT_LLM_URL", "").strip(),

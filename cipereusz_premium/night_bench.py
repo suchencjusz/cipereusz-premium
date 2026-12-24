@@ -20,7 +20,7 @@ from dotenv import load_dotenv
 from .features.slang import _DEFINE_PROMPT, _JUDGE_PROMPT
 from .features.status import _NIGHT_TEST
 from .night import no_thinking
-from .ideas import IDEAS_PROMPT, MAX_TOKENS as IDEAS_MAX_TOKENS, build_request
+from .ideas import IDEAS_PROMPT, MAX_TOKENS as IDEAS_MAX_TOKENS, build_request, describe, parse_ideas, pick
 from .text import strip_think
 
 DEFINE_REQUEST = """SŁOWO: szmulek
@@ -131,7 +131,9 @@ async def main() -> None:
         print(f"-> sędzia trafił {good} z {len(JUDGE_RULES)}")
         if args.pomysly:
             abilities = "- rozmowa, memy, radio, raporty z czatu"
-            await run(client, model, "pomysły na moduły", IDEAS_PROMPT, build_request(IDEAS_MEMORY, abilities, []), IDEAS_MAX_TOKENS)
+            request = build_request(IDEAS_MEMORY, abilities, [], describe(pick([])))
+            answer = await run(client, model, "pomysły na moduły", IDEAS_PROMPT, request, IDEAS_MAX_TOKENS)
+            print(f"-> pełnych pomysłów: {len(parse_ideas(answer))} z 3")
     except Exception as exc:
         print(f"\nmodel {model} nie odpowiedzial: {type(exc).__name__}: {exc}")
     finally:

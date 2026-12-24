@@ -38,6 +38,13 @@ KLAKSON = SimpleNamespace(id=20, display_name="Klakson", bot=False)
 OTHER_BOT = SimpleNamespace(id=30, display_name="Inny bot", bot=True)
 
 
+def idea_body(what: str) -> str:
+    return (
+        f"**Co robi:** {what}\n**Liczy:** średnią z tygodnia.\n**Niewiadoma:** jutro może być inaczej.\n"
+        "**Użycie:** /cos i wynik 5.\n**Trudność:** łatwe"
+    )
+
+
 class FakeTyping:
     async def __aenter__(self) -> None: ...
 
@@ -960,29 +967,35 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
             await memory.add_lore(GUILD, "przypal", text, ["20"])
         await memory.add_lore(999, "przypal", "tajne z innego serwera", ["20"])
         self.answers = [
-            "Oto pomysły:\n\n## 1. **Licznik długów**\n**Co robi:** pilnuje, kto komu wisi\n\n**Czemu chcę:** Klakson wisi stówę\n"
-            "## Trąbka\n**Co robi:** trąbi na głosowym\n## Pusty\n",
-            "## licznik długów\nznowu to samo\n## Bilardowy bukmacher\n**Co robi:** zakłady",
+            f"Oto pomysły:\n\n## 1. **Licznik długów**\n{idea_body('pilnuje, kto komu wisi')}\n\n"
+            f"## Trąbka\n{idea_body('trąbi na głosowym')}\n## Pusty\n",
+            f"## Długów licznik\n{idea_body('znowu to samo')}\n## Sejsmograf czatu\n{idea_body('to już jest')}\n"
+            f"## Bilardowy bukmacher\n{idea_body('zakłady')}",
         ]
         await invent(ctx)
         prompt = self.requests[0]["messages"][1]["content"]
-        for expected in ("Klakson: wiecznie trąbi", "(Klakson) wisi stówę za karpia", "JUŻ WYMYŚLONE: nic", "radio", "sponsor"):
+        for expected in ("Klakson: wiecznie trąbi", "(Klakson) wisi stówę za karpia", "JUŻ WYMYŚLONE: nic",
+                         "- /sejsmograf: wstrzasy czatu", "statystyki bilarda", "kursy krypto"):
             self.assertIn(expected, prompt)
         self.assertNotIn("tajne", prompt)
+        self.assertNotIn("(admin)", prompt)
         sets = prompt.split("ZESTAWY:\n")[1].splitlines()
         self.assertEqual(len(sets), 3)
         for column in zip(*(line.split(" | ") for line in sets)):
             self.assertEqual(len({piece.split(": ", 1)[1] for piece in column}), 3)
-        fields = ctx.respond.await_args.kwargs["embed"].fields
+        embeds = ctx.respond.await_args.kwargs["embeds"]
         self.assertTrue(ctx.respond.await_args.kwargs["ephemeral"])
-        self.assertEqual([field.name.split(" (")[0] for field in fields], ["2. Trąbka", "1. Licznik długów"])
-        self.assertEqual(fields[1].value, "**Co robi:** pilnuje, kto komu wisi\n**Czemu chcę:** Klakson wisi stówę")
+        self.assertEqual([embed.title.split(" (")[0] for embed in embeds], ["💡 2. Trąbka", "💡 1. Licznik długów"])
+        self.assertEqual(embeds[1].description, idea_body("pilnuje, kto komu wisi"))
 
         # odhaczony znika z listy, ale bot go pamieta i nie wymysla drugi raz
         await review(ctx, "1")
         await invent(ctx)
         self.assertIn("JUŻ WYMYŚLONE: Licznik długów, Trąbka", self.requests[1]["messages"][1]["content"])
         self.assertEqual([idea[2] for idea in await memory.get_ideas(GUILD)], ["Bilardowy bukmacher", "Trąbka"])
+        # uzyte klocki sa zapamietane, wiec drugi raz ida inne dane
+        used = [pair.split("/")[0] for pair in json.loads(await memory.get_setting(f"ideas_used:{GUILD}"))]
+        self.assertEqual((len(used), len(set(used))), (6, 6))
         self.assertEqual(await memory.dismiss_ideas(999), 0)
         await review(ctx, "wszystko")
         self.assertEqual(ctx.respond.await_args.args, ("odhaczone: 2",))
@@ -1005,21 +1018,14 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
             [(str(GUILD), "Trąbka", "", True), (str(GUILD), "Ruletka", "losuje", False)],
         )
 
-    async def test_ideas_are_invented_once_a_day(self) -> None:
-        night = datetime(2026, 12, 27, 4, 10, tzinfo=timezone.utc)
-        invent = mock.AsyncMock(side_effect=[RuntimeError("modele leza"), {1}, {2}])
-        run = self.bot.ideas_watchdog.coro
+    async def test_ideas_in_background_need_own_server(self) -> None:
+        invent = mock.AsyncMock()
+        self.assertIsNone(self.bot.llm.night)
         with mock.patch.object(CipekBot, "guilds", new=[SimpleNamespace(id=GUILD)]), \
                 mock.patch.object(self.bot, "_invent_modules", invent), \
-                mock.patch("cipereusz_premium.features.ideas._now_local") as now, \
-                mock.patch("cipereusz_premium.features.archive._now_local", now):
-            for moment, expected in (
-                (night.replace(hour=3), 0), (night, 1), (night.replace(hour=12), 1), (night.replace(hour=5), 2),
-                (night.replace(hour=6), 2), (night + timedelta(days=1), 3),
-            ):
-                now.return_value = moment
-                await run(self.bot)
-                self.assertEqual(invent.await_count, expected)
+                mock.patch("cipereusz_premium.features.ideas._now_local", lambda: datetime(2026, 12, 27, 4, 10)):
+            await self.bot.ideas_watchdog.coro(self.bot)
+        invent.assert_not_awaited()
 
     async def test_radio_and_sponsor_on_request(self) -> None:
         channel = FakeChannel(5)

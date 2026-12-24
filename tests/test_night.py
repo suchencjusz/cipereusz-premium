@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+from datetime import datetime
 from types import SimpleNamespace
 from unittest import mock
 
@@ -59,7 +60,7 @@ class TestHours(unittest.TestCase):
 
 class TestNightModel(unittest.IsolatedAsyncioTestCase):
     def model(self, hour: int, **extra) -> tuple[NightModel, FakeServer]:
-        night = NightModel("http://x/v1", "qwen3:8b", (3, 9), lambda: hour, **extra)
+        night = NightModel("http://x/v1", "qwen3:8b", (3, 9), lambda: datetime(2026, 12, 28, hour), **extra)
         server = FakeServer()
         night.client = server
         return night, server
@@ -86,6 +87,19 @@ class TestNightModel(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent.call_count, 1)
         self.assertEqual(sent.call_args.args[1], ("192.168.1.255", 9))
         self.assertIn("nie odpowiada", night.status())
+
+    def test_whole_day_until_date_then_normal_hours(self) -> None:
+        night, _ = self.model(14, always_until=datetime(2026, 12, 27, 23, 59))
+        night.clock = lambda: datetime(2026, 12, 27, 14)
+        self.assertTrue(night.always())
+        self.assertTrue(night.is_night())
+        self.assertFalse(night.last_hour())
+        self.assertIn("cała doba", night.status())
+        night.clock = lambda: datetime(2026, 12, 28, 0, 0)
+        self.assertFalse(night.always())
+        self.assertFalse(night.is_night())
+        night.clock = lambda: datetime(2026, 12, 28, 4)
+        self.assertTrue(night.is_night())
 
     def test_last_hour(self) -> None:
         self.assertTrue(self.model(8)[0].last_hour())
@@ -117,7 +131,7 @@ class TestBotNight(unittest.IsolatedAsyncioTestCase):
         return SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=None)
 
     def at(self, hour: int):
-        return mock.patch.object(self.night, "clock", lambda: hour)
+        return mock.patch.object(self.night, "clock", lambda: datetime(2026, 12, 28, hour))
 
     async def test_background_goes_to_night_server_and_falls_back_to_cloud(self) -> None:
         self.server.answers = ["z nocy"]
@@ -135,6 +149,31 @@ class TestBotNight(unittest.IsolatedAsyncioTestCase):
             await self.bot.llm.write_script("s", "u", 100, background=True)
         self.assertEqual(self.server.asked, [])
         self.assertEqual(len(self.cloud), 2)
+
+    async def test_ideas_non_stop_until_date_and_only_on_own_server(self) -> None:
+        self.night.always_until = datetime(2026, 12, 27, 23, 59)
+        guild = SimpleNamespace(id=1)
+        invent = mock.AsyncMock(return_value={1, 2, 3})
+        with mock.patch.object(self.bot, "_invent_modules", invent), \
+                mock.patch.object(type(self.bot), "guilds", new=[guild]), \
+                mock.patch.object(self.bot.memory, "get_ideas", mock.AsyncMock(return_value=[])), \
+                mock.patch.object(self.bot.memory, "get_setting", mock.AsyncMock(return_value="")):
+            with mock.patch.object(self.night, "clock", lambda: datetime(2026, 12, 25, 14)):
+                await self.bot.ideas_watchdog.coro(self.bot)
+                await self.bot.ideas_watchdog.coro(self.bot)
+                self.assertEqual(invent.await_count, 2)
+                self.server.up = False
+                self.night._checked = (float("-inf"), True)
+                await self.bot.ideas_watchdog.coro(self.bot)
+                self.assertEqual(invent.await_count, 2)
+            # po terminie znowu raz na noc, a w dzien nic
+            with mock.patch.object(self.night, "clock", lambda: datetime(2026, 12, 28, 14)):
+                await self.bot.ideas_watchdog.coro(self.bot)
+            self.assertEqual(invent.await_count, 2)
+
+    def test_always_until_comes_from_env(self) -> None:
+        with mock.patch.dict(os.environ, {"TOKEN_DISCORD": "x", "GROQ_API_KEY": "x", "NIGHT_ALWAYS_UNTIL": "2026-12-27 23:59"}):
+            self.assertEqual(load_config().night_always_until, datetime(2026, 12, 27, 23, 59))
 
     async def test_night_jobs_wait_for_server_until_last_hour(self) -> None:
         self.server.up = False

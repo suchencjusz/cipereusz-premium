@@ -49,6 +49,8 @@ _RETRY_MAX_WAIT = 6.0
 _GROQ_WAIT = 8.0
 _PAID_WAIT = 15.0
 _MIN_FREE_WAIT = 4.0
+# bez limitu zawieszone zapytanie wisialoby bez konca i np. blokowalo sluchanie na glosowym
+_GROQ_TIMEOUT = 60.0
 # wspolna pauza wszystkich darmowych modeli, gdy skonczyl sie limit konta (20 na minute albo dzienny)
 _ALL_FREE = ":free"
 
@@ -247,7 +249,7 @@ class GroqService:
         openrouter_paid_models: tuple[str, ...] = (),
         reply_wait: float = 8.0,
     ) -> None:
-        self.client = AsyncGroq(api_key=api_key, timeout=None)
+        self.client = AsyncGroq(api_key=api_key, timeout=_GROQ_TIMEOUT)
         self.chat_model = chat_model
         self.vision_model = vision_model
         self.stt_model = stt_model
@@ -789,7 +791,8 @@ class GroqService:
     @staticmethod
     def _memory_payload(response: Any, model: str, started: float) -> dict[str, Any]:
         elapsed = time.monotonic() - started
-        raw_content = strip_think(response.choices[0].message.content or "{}")
+        # pusta odpowiedz to blad jak zly json, inaczej kolejka nauki znika bez zapisania czegokolwiek
+        raw_content = strip_think(response.choices[0].message.content or "")
         try:
             payload = _extract_json(raw_content)
             if not isinstance(payload, dict):
@@ -830,7 +833,9 @@ class GroqService:
             kwargs["prompt"] = prompt
 
         try:
-            response = await self.client.audio.transcriptions.create(**kwargs)
+            # limit na calosc, bo klient po timeoucie sam ponawia zapytanie
+            async with asyncio.timeout(_GROQ_TIMEOUT):
+                response = await self.client.audio.transcriptions.create(**kwargs)
         except Exception as exc:
             self.stats.failures += 1
             log.error("blad transkrypcji audio (stt) bytes=%d: %s", len(audio_bytes), exc)

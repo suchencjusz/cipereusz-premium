@@ -174,6 +174,10 @@ _MEME_TOPIC_RE = re.compile(r"\b(?:mem(?!or|bran)|obraz(?:ek|k)|zdjec|fotk|gif)"
 # po nieudanym opisie obrazka tyle sekund przerwy, zeby nie palic limitu na zapchany model
 _DESCRIBE_BREAK = 600
 _ARCHIVE_MAX_BYTES = 25 * 1024 * 1024
+# tyle sekund discord dostaje na zrobienie podgladu linku z obrazkiem
+_EMBED_WAIT = 2.0
+# dluzszy bok kopii obrazka dla modelu w rozmowie; napisy na zrzutach ekranu sa jeszcze czytelne
+_MODEL_IMAGE_SIZE = 1280
 _FONT_LIST = ", ".join(f"{name} ({mood})" for name, (_file, mood) in FONTS.items())
 _EFFECT_LIST = ", ".join(f"{name} ({look})" for name, look in EFFECTS.items())
 
@@ -384,6 +388,14 @@ class CipekBot(bridge.Bot):
         self._register_commands()
         self._register_tools()
 
+    @staticmethod
+    async def _needs_slash(ctx: bridge.BridgeContext, name: str) -> bool:
+        """Odpowiedz na komende z prefiksem widza wszyscy, wiec prywatne wyniki daje tylko wersja z /."""
+        if ctx.is_app:
+            return False
+        await ctx.respond(f"użyj /{name}, wtedy wynik zobaczysz tylko ty")
+        return True
+
     def _register_commands(self) -> None:
         @self.bridge_command(name="pomoc", aliases=["komendy", "help"])
         async def pomoc(ctx: bridge.BridgeContext) -> None:
@@ -424,6 +436,8 @@ class CipekBot(bridge.Bot):
             """pokazuje co cipek pamieta o tobie albo o wskazanej osobie"""
             if ctx.guild is None:
                 await ctx.respond("to dziala tylko na serwerze", ephemeral=True)
+                return
+            if await self._needs_slash(ctx, "pamiec"):
                 return
             target = kto or ctx.author
             embed = await self._memory_embed(ctx.guild.id, target, is_self=target.id == ctx.author.id)
@@ -614,6 +628,8 @@ class CipekBot(bridge.Bot):
             if ctx.author.id != self.config.admin_user_id or ctx.guild is None:
                 await ctx.respond("nie dla ciebie", ephemeral=True)
                 return
+            if await self._needs_slash(ctx, "pomysly"):
+                return
             odhacz = odhacz.strip().lower()
             if not odhacz:
                 await self._show_ideas(ctx, await self.memory.get_ideas(ctx.guild.id))
@@ -628,6 +644,8 @@ class CipekBot(bridge.Bot):
             """(admin) od razu wymysla dziwne moduly: prawdziwe dane, obliczenie i efekt"""
             if ctx.author.id != self.config.admin_user_id or ctx.guild is None:
                 await ctx.respond("nie dla ciebie", ephemeral=True)
+                return
+            if await self._needs_slash(ctx, "wymysl"):
                 return
             await ctx.defer(ephemeral=True)
             try:
@@ -648,9 +666,7 @@ class CipekBot(bridge.Bot):
             if ctx.author.id != self.config.admin_user_id:
                 await ctx.respond("nie dla ciebie", ephemeral=True)
                 return
-            if not ctx.is_app:
-                # odpowiedz na komende z prefiksem widza wszyscy
-                await ctx.respond("użyj /status, wtedy wynik zobaczysz tylko ty")
+            if await self._needs_slash(ctx, "status"):
                 return
             await ctx.defer(ephemeral=True)
             await ctx.respond(embed=await self._status_embed(ctx.guild), ephemeral=True)
@@ -662,8 +678,7 @@ class CipekBot(bridge.Bot):
             if ctx.author.id != self.config.admin_user_id:
                 await ctx.respond("nie dla ciebie", ephemeral=True)
                 return
-            if not ctx.is_app:
-                await ctx.respond("użyj /mysli, wtedy wynik zobaczysz tylko ty")
+            if await self._needs_slash(ctx, "mysli"):
                 return
             night = self.llm.night
             if night is None or not night.think:
@@ -742,6 +757,8 @@ class CipekBot(bridge.Bot):
             """(admin) kopia zapasowa bazy w pliku zip"""
             if ctx.author.id != self.config.admin_user_id:
                 await ctx.respond("nie dla ciebie", ephemeral=True)
+                return
+            if await self._needs_slash(ctx, "eksport"):
                 return
 
             await ctx.defer(ephemeral=True)
@@ -884,6 +901,8 @@ class CipekBot(bridge.Bot):
             """(admin) liczy wlasne zapytanie SQL na archiwum, bez modelu; kolumny: /sql pomoc"""
             if ctx.author.id != self.config.admin_user_id or ctx.guild is None:
                 await ctx.respond("nie dla ciebie", ephemeral=True)
+                return
+            if await self._needs_slash(ctx, "sql"):
                 return
             if not self.archive.is_open:
                 await ctx.respond("archiwum jest wyłączone (ARCHIVE_ENABLED=0)", ephemeral=True)
@@ -1707,14 +1726,22 @@ class CipekBot(bridge.Bot):
             )
             tools = [*tools, self.tools.schema("make_meme")]
             system_prompt += "\n\n" + self._meme_section(context, meme_asked)
+        seen: bytes | None = None
+        if image_bytes is not None:
+            # model dostaje mniejsza kopie, oryginal zostaje w kontekscie do mema
+            try:
+                seen = await asyncio.to_thread(thumbnail, image_bytes, _MODEL_IMAGE_SIZE)
+            except Exception:
+                log.warning("obrazki: nie da sie zmniejszyc obrazka dla modelu", exc_info=True)
+                prompt = f"[jest tu obrazek, ale tego obrazka nie da się otworzyć]\n{prompt}"
         token = _tool_context.set(context)
         try:
-            if image_bytes is not None:
+            if seen is not None:
                 reply = await self.llm.analyze_image(
                     system_prompt=system_prompt,
                     user_prompt=prompt,
                     history=history,
-                    image_bytes=image_bytes,
+                    image_bytes=seen,
                     max_tokens=max_tokens,
                     tools=tools,
                 )
@@ -3118,12 +3145,7 @@ class CipekBot(bridge.Bot):
             for attachment in message.attachments
             if _is_image_attachment(attachment) and attachment.size <= _ARCHIVE_MAX_BYTES
         ]
-        # linki tylko przez podglad discorda: bot na domowym serwerze nie moze pobierac dowolnych
-        # adresow podanych przez ludzi, bo ktos podalby adres z sieci lokalnej
-        for embed in message.embeds:
-            if embed.type in {"image", "gifv"}:
-                proxies = (getattr(getattr(embed, kind, None), "proxy_url", None) for kind in ("image", "thumbnail"))
-                sources += [url for url in proxies if url][:1]
+        sources += self._preview_urls([embed for embed in message.embeds if embed.type in {"image", "gifv"}])
         if not sources:
             return 0
 
@@ -3502,13 +3524,32 @@ class CipekBot(bridge.Bot):
     async def _before_random_ping_watchdog(self) -> None:
         await self.wait_until_ready()
 
+    @staticmethod
+    def _preview_urls(embeds: list[discord.Embed]) -> list[str]:
+        """Obrazki z linkow tylko przez podglad discorda: bot na domowym serwerze nie moze pobierac
+        dowolnych adresow podanych przez ludzi, bo ktos podalby adres z sieci lokalnej."""
+        urls: list[str] = []
+        for embed in embeds:
+            proxies = (getattr(getattr(embed, kind, None), "proxy_url", None) for kind in ("image", "thumbnail"))
+            urls += [url for url in proxies if url][:1]
+        return urls
+
     async def _first_image_bytes(self, message: discord.Message) -> bytes | None:
         for attachment in message.attachments:
-            if _is_image_attachment(attachment):
+            if _is_image_attachment(attachment) and attachment.size <= _ARCHIVE_MAX_BYTES:
                 return await attachment.read()
 
-        for url in self._collect_message_image_urls(message):
-            image_bytes = await self._fetch_image_bytes(url)
+        embeds = message.embeds
+        if not embeds and self._extract_image_urls(message.content):
+            # discord dokleja podglad linku dopiero chwile po wyslaniu wiadomosci
+            await asyncio.sleep(_EMBED_WAIT)
+            try:
+                embeds = (await message.channel.fetch_message(message.id)).embeds
+            except discord.HTTPException:
+                log.info("obrazki: nie moge dociagnac podgladu wiadomosci %s", message.id)
+
+        for url in self._preview_urls(embeds):
+            image_bytes = await self._download_image(url, self.config.max_image_bytes)
             if image_bytes is not None:
                 return image_bytes
         return None

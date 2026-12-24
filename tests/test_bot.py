@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import io
 import os
 import tempfile
@@ -621,6 +622,98 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.bot._summarize_recent_messages(GUILD), 0)
         self.assertEqual(len(await self.bot.memory.get_pending(GUILD)), 4)
 
+    async def test_private_commands_answer_only_to_slash(self) -> None:
+        admin = SimpleNamespace(id=self.bot.config.admin_user_id, display_name="Zenobi")
+        self.bot.archive = SimpleNamespace(is_open=True, path="")
+        cases = {"eksport": {}, "pamiec": {}, "pomysly": {}, "wymysl": {}, "sql": {"zapytanie": "pomoc"}}
+        for name, options in cases.items():
+            with self.subTest(command=name):
+                ctx = SimpleNamespace(
+                    author=admin, guild=SimpleNamespace(id=GUILD), is_app=False,
+                    defer=mock.AsyncMock(), respond=mock.AsyncMock(),
+                )
+                await self.bot.get_command(name).callback(ctx, **options)
+                ctx.respond.assert_awaited_once_with(f"użyj /{name}, wtedy wynik zobaczysz tylko ty")
+
+    @staticmethod
+    def _png(size: tuple[int, int]) -> bytes:
+        buffer = io.BytesIO()
+        Image.effect_noise(size, 100).save(buffer, "PNG")
+        return buffer.getvalue()
+
+    @staticmethod
+    def _link_embed(proxy_url: str) -> SimpleNamespace:
+        return SimpleNamespace(type="image", image=None, thumbnail=SimpleNamespace(
+            url="http://192.168.0.1/a.png", proxy_url=proxy_url))
+
+    async def test_linked_image_is_fetched_only_through_discord_proxy(self) -> None:
+        channel = FakeChannel(5)
+        message = make_message(1, ZENOBI, "http://192.168.0.1/a.png", channel)
+        # discord dokleja podglad dopiero chwile po wyslaniu wiadomosci
+        proxy = "https://images-ext-1.discordapp.net/external/x/http/192.168.0.1/a.png"
+        channel.past = [make_message(1, ZENOBI, message.content, channel, embeds=[self._link_embed(proxy)])]
+        with mock.patch("cipereusz_premium.bot._EMBED_WAIT", 0), \
+                mock.patch.object(self.bot, "_download_image", mock.AsyncMock(return_value=b"obrazek")) as download:
+            self.assertEqual(await self.bot._first_image_bytes(message), b"obrazek")
+            self.assertEqual([call.args[0] for call in download.call_args_list], [proxy])
+
+            download.reset_mock()
+            channel.past = [message]
+            self.assertIsNone(await self.bot._first_image_bytes(message))
+            download.assert_not_awaited()
+
+    async def test_too_big_attachment_is_not_downloaded(self) -> None:
+        message = self._picture_message(1, ZENOBI, "patrz", FakeChannel(5))
+        [attachment] = message.attachments
+        attachment.size = 200 * 1024 * 1024
+        self.assertIsNone(await self.bot._first_image_bytes(message))
+        attachment.read.assert_not_awaited()
+
+    async def test_model_gets_smaller_copy_and_meme_the_original(self) -> None:
+        await self._open_gallery()
+        original = self._png((2000, 1500))
+        channel = FakeChannel(5)
+        message = self._picture_message(1, ZENOBI, "przerób to na mema", channel, mentions=[BOT])
+        message.attachments[0].read = mock.AsyncMock(return_value=original)
+        self.answers = ["poniedziałek rano"]
+        with mock.patch("cipereusz_premium.bot.render_meme", return_value=(b"mem", "mem.jpg")) as render:
+            await self.bot.on_message(message)
+        await asyncio.gather(*self.bot._archive_tasks)
+        url = self.requests[0]["messages"][-1]["content"][1]["image_url"]["url"]
+        sent = Image.open(io.BytesIO(base64.b64decode(url.removeprefix("data:image/jpeg;base64,"))))
+        self.assertEqual((sent.format, sent.size), ("JPEG", (1280, 960)))
+        self.assertEqual(render.call_args.args[0], original)
+
+    async def test_broken_image_is_not_sent_to_model(self) -> None:
+        channel = FakeChannel(5)
+        message = self._picture_message(1, ZENOBI, "co tu widać", channel, mentions=[BOT])
+        message.attachments[0].read = mock.AsyncMock(return_value=b"to nie obrazek")
+        self.answers = ["nic nie widzę"]
+        await self.bot.on_message(message)
+        prompt = self.requests[0]["messages"][-1]["content"]
+        self.assertIsInstance(prompt, str)
+        self.assertIn("obrazka nie da się otworzyć", prompt)
+
+    async def test_groq_requests_have_time_limit(self) -> None:
+        self.assertEqual(self.bot.llm.client.timeout, 60.0)
+
+        async def hang(**_: object) -> None:
+            await asyncio.sleep(30)
+
+        self.bot.llm.client.audio.transcriptions.create = hang
+        with mock.patch("cipereusz_premium.llm._GROQ_TIMEOUT", 0.01):
+            with self.assertRaises(TimeoutError):
+                await asyncio.wait_for(self.bot.llm.transcribe_audio(b"wav"), 5)
+
+    async def test_empty_answer_keeps_learning_queue(self) -> None:
+        for index in range(4):
+            await self.bot.memory.add_pending(MessageRecord(index, GUILD, 5, "10", "Zenobi", "elo", "2026-12-15"))
+        for empty in ("", "  ", None):
+            with self.subTest(answer=empty):
+                self.answers = [empty]
+                self.assertEqual(await self.bot._summarize_recent_messages(GUILD), 0)
+                self.assertEqual(len(await self.bot.memory.get_pending(GUILD)), 4)
+
     async def test_uczsie_reads_newest_and_remembers_position(self) -> None:
         channel = FakeChannel(5)
         channel.past = [make_message(i, ZENOBI, f"to jest wiadomość {i}", channel) for i in range(1, 6)]
@@ -658,7 +751,7 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         async def defer(**_kwargs) -> None: ...
 
         return SimpleNamespace(
-            author=author, guild=channel.guild, channel=channel, respond=respond, defer=defer,
+            author=author, guild=channel.guild, channel=channel, is_app=True, respond=respond, defer=defer,
             command=SimpleNamespace(reset_cooldown=mock.Mock()), responses=responses,
         )
 
@@ -846,7 +939,7 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
     async def test_module_ideas_come_from_memory_and_only_admin_reads_them(self) -> None:
         memory, admin = self.bot.memory, self.bot.config.admin_user_id
         ctx = SimpleNamespace(
-            author=SimpleNamespace(id=1), guild=SimpleNamespace(id=GUILD), respond=mock.AsyncMock(), defer=mock.AsyncMock()
+            author=SimpleNamespace(id=1), guild=SimpleNamespace(id=GUILD), is_app=True, respond=mock.AsyncMock(), defer=mock.AsyncMock()
         )
         invent, review = self.bot.get_command("wymysl").callback, self.bot.get_command("pomysly").callback
         await invent(ctx)

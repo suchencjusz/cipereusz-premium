@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from datetime import datetime
 
-from .night import parse_hours
+from .night import parse_hours, parse_until
 
 
 def _env_list(name: str, default: str) -> tuple[str, ...]:
@@ -94,6 +95,7 @@ class BotConfig:
     night_llm_model: str
     night_llm_key: str
     night_hours: tuple[int, int] | None
+    night_always_until: datetime | None
     night_wake_mac: str
     night_wake_address: str
     memory_pending_cap: int
@@ -232,6 +234,7 @@ def load_config() -> BotConfig:
         night_llm_model=os.getenv("NIGHT_LLM_MODEL", "").strip(),
         night_llm_key=os.getenv("NIGHT_LLM_KEY", "").strip(),
         night_hours=parse_hours(os.getenv("NIGHT_HOURS", "3-9")),
+        night_always_until=parse_until(os.getenv("NIGHT_ALWAYS_UNTIL", "")),
         night_wake_mac=os.getenv("NIGHT_WAKE_MAC", "").strip(),
         night_wake_address=os.getenv("NIGHT_WAKE_ADDRESS", "").strip() or "255.255.255.255",
         haunt_min_days=max(0.5, float(os.getenv("HAUNT_MIN_DAYS", "3"))),

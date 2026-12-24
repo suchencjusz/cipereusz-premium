@@ -12,6 +12,7 @@ import logging
 import re
 import socket
 import time
+from datetime import datetime
 from typing import Any, Callable
 
 import openai
@@ -37,6 +38,14 @@ def parse_hours(text: str) -> tuple[int, int] | None:
         return None
     start, end = int(match[1]) % 24, int(match[2]) % 24
     return (start, end) if start != end else None
+
+
+def parse_until(text: str) -> datetime | None:
+    """'2026-12-27 23:59' -> czas lokalny bez strefy; puste albo zle = brak."""
+    try:
+        return datetime.strptime((text or "").strip(), "%Y-%m-%d %H:%M")
+    except ValueError:
+        return None
 
 
 def in_hours(hours: tuple[int, int], hour: int) -> bool:
@@ -66,8 +75,9 @@ class NightModel:
         url: str,
         model: str,
         hours: tuple[int, int],
-        clock: Callable[[], int],
+        clock: Callable[[], datetime],
         *,
+        always_until: datetime | None = None,
         api_key: str = "",
         wake_mac: str = "",
         wake_address: str = "255.255.255.255",
@@ -76,6 +86,8 @@ class NightModel:
         self.model = model
         self.hours = hours
         self.clock = clock
+        # do tej chwili (czas lokalny) serwer pracuje cala dobe, a pomysly powstaja bez przerwy
+        self.always_until = always_until
         self.client = openai.AsyncOpenAI(
             base_url=url, api_key=api_key or "lokalny", timeout=TIMEOUT, max_retries=0
         )
@@ -90,12 +102,17 @@ class NightModel:
         self.last_reason = ""
         self.last_speed = 0.0
 
+    def always(self) -> bool:
+        return self.always_until is not None and self.clock().replace(tzinfo=None) <= self.always_until
+
     def is_night(self) -> bool:
-        return in_hours(self.hours, self.clock())
+        return self.always() or in_hours(self.hours, self.clock().hour)
 
     def last_hour(self) -> bool:
         """Ostatnia godzina okna: dalej czekac nie ma sensu, zadania ida do chmury."""
-        return self.is_night() and not in_hours(self.hours, (self.clock() + 1) % 24)
+        if self.always():
+            return False
+        return self.is_night() and not in_hours(self.hours, (self.clock().hour + 1) % 24)
 
     async def ready(self) -> bool:
         """Noc i serwer odpowiada. Spiacy komputer dostaje pakiet wake-on-lan."""
@@ -167,7 +184,10 @@ class NightModel:
         else:
             state = "🟢 gotowy" if up else f"🔴 {self.last_reason or 'nie odpowiada'}"
         speed = f", ostatnio {self.last_speed:.1f} tok/s" if self.last_speed else ""
+        hours = f"cała doba do {self.always_until:%d.%m %H:%M}, potem {start}:00–{end}:00" if self.always() else (
+            f"noc {start}:00–{end}:00"
+        )
         return (
-            f"{state} 🌙 `{self.model}` (noc {start}:00–{end}:00), "
+            f"{state} 🌙 `{self.model}` ({hours}), "
             f"odpowiedzi od startu: {self.answered}, błędy: {self.failures}{speed}"
         )

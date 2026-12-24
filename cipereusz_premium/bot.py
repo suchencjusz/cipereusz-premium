@@ -171,6 +171,8 @@ _HELP_GROUPS = (
     )),
 )
 _GRAMMAR_SHOWN = 10
+# tyle nieprzejrzanych pomyslow, gdy powstaja bez przerwy; /pomysly odhacz wszystko robi miejsce
+_IDEAS_NON_STOP_MAX = 100
 _JUDGE_PROMPT = """
 Jesteś językoznawcą. Program szukał w czacie grupy znajomych słów przekręcanych zawsze tak samo i znalazł reguły.
 Przy każdej regule są pary: normalne słowo → słowo z czatu. Część reguł to przypadek, a nie zwyczaj.
@@ -295,8 +297,8 @@ class CipekBot(bridge.Bot):
         )
         if config.night_llm_url and config.night_llm_model and config.night_hours:
             self.llm.night = NightModel(
-                config.night_llm_url, config.night_llm_model, config.night_hours, lambda: _now_local().hour,
-                api_key=config.night_llm_key, wake_mac=config.night_wake_mac, wake_address=config.night_wake_address,
+                config.night_llm_url, config.night_llm_model, config.night_hours, _now_local,
+                always_until=config.night_always_until, api_key=config.night_llm_key, wake_mac=config.night_wake_mac, wake_address=config.night_wake_address,
             )
         self.stt = SpeechToText(config, self.llm)
         self.tts = TextToSpeech(config)
@@ -1750,6 +1752,10 @@ class CipekBot(bridge.Bot):
     async def ideas_watchdog(self) -> None:
         """Raz na dobe o 4 w nocy (z nocnym serwerem w jego godzinach); gdy modele leza, probuje co kwadrans."""
         today = f"{_now_local():%Y-%m-%d}"
+        night = self.llm.night
+        if night is not None and night.always():
+            await self._ideas_non_stop()
+            return
         if not self._night_window(4, 8) or not await self._night_turn():
             return
         for guild in self.guilds:
@@ -1761,6 +1767,19 @@ class CipekBot(bridge.Bot):
                     ids = await self._invent_modules(guild.id, background=True)
                     log.info("pomysly: gildia=%s nowych=%d", guild.id, len(ids or ()))
                 await self.memory.set_setting(key, today)
+            except Exception:
+                log.exception("pomysly nieudane (gildia=%s)", guild.id)
+
+    async def _ideas_non_stop(self) -> None:
+        """Do NIGHT_ALWAYS_UNTIL pomysly powstaja co kwadrans, ale tylko na wlasnym serwerze, nie w chmurze."""
+        if not await self.llm.night.ready():
+            return
+        for guild in self.guilds:
+            try:
+                if len(await self.memory.get_ideas(guild.id)) >= _IDEAS_NON_STOP_MAX:
+                    continue
+                ids = await self._invent_modules(guild.id, background=True)
+                log.info("pomysly bez przerwy: gildia=%s nowych=%d", guild.id, len(ids or ()))
             except Exception:
                 log.exception("pomysly nieudane (gildia=%s)", guild.id)
 
@@ -2322,10 +2341,10 @@ class CipekBot(bridge.Bot):
         for guild in self.guilds:
             try:
                 await self._note_voice(guild)
-                if self._night_window(2, 6):
-                    if await self._night_turn():
-                        await self._night_jobs(guild, now)
-                elif self.config.random_ping_start_hour <= now.hour <= self.config.random_ping_end_hour:
+                # nocny serwer moze pracowac cala dobe, wiec dzienne sprawy ida niezaleznie
+                if self._night_window(2, 6) and await self._night_turn():
+                    await self._night_jobs(guild, now)
+                if self.config.random_ping_start_hour <= now.hour <= self.config.random_ping_end_hour:
                     await self._post_prophecy(guild)
                     if self.config.rhythm_enabled:
                         await self._check_rhythm(guild)

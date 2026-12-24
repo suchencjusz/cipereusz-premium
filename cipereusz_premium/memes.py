@@ -1,14 +1,15 @@
-"""Skladanie memow: bialy pasek z tekstem u gory, obrazek (albo gif) pod spodem."""
+"""Skladanie memow: bialy pasek z tekstem u gory, obrazek (albo gif) pod spodem, na zyczenie przysmazony."""
 
 from __future__ import annotations
 
 import io
 import math
+import random
 import re
 import unicodedata
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageSequence
+from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFont, ImageOps, ImageSequence
 
 _FONT_DIR = Path(__file__).parent / "fonts"
 # wszystkie maja polskie znaki; opis czyta model, gdy dobiera font
@@ -21,6 +22,13 @@ FONTS = {
 }
 DEFAULT_FONT = "anton"
 ANIMATIONS = ("brak", "trzesienie", "zoom", "obrot", "disco")
+# opis czyta model, gdy dobiera efekt
+EFFECTS = {
+    "brak": "zwykły obrazek",
+    "smazony": "deep fried: ostra saturacja i kontrast",
+    "spalony": "przepalony do granic, prawie nic nie widać",
+    "przester": "rozjechane kolory i poszarpane pasy",
+}
 FORMATS = {"PNG": "png", "JPEG": "jpg", "WEBP": "webp", "GIF": "gif", "BMP": "bmp"}
 
 MEME_MAX_CHARS = 160
@@ -76,14 +84,16 @@ def clean_meme_text(text: str) -> str:
     return text
 
 
-def parse_meme_line(line: str) -> tuple[str, str, str]:
-    """"font | animacja | tekst" od modelu; nieznany font albo animacja to po prostu domyslne."""
+def parse_meme_line(line: str) -> tuple[str, str, str, str]:
+    """"font | animacja | efekt | tekst" od modelu; nieznane albo pominiete to po prostu domyslne."""
     parts = [part.strip() for part in line.split("|")]
-    head, text = (parts[:2], " ".join(parts[2:])) if len(parts) > 2 else (parts[:-1], parts[-1])
+    count = 3 if len(parts) > 3 and parts[2].lower() in EFFECTS else min(2, len(parts) - 1)
+    head, text = parts[:count], " ".join(parts[count:])
     names = [part.lower() for part in head]
     font = next((name for name in names if name in FONTS), DEFAULT_FONT)
     animation = next((name for name in names if name in ANIMATIONS), "brak")
-    return font, animation, text
+    effect = next((name for name in names if name in EFFECTS and name != "brak"), "brak")
+    return font, animation, effect, text
 
 
 def _wrap(text: str, font: ImageFont.FreeTypeFont, width: float) -> list[str]:
@@ -129,6 +139,50 @@ def _header(text: str, font_name: str, width: int) -> Image.Image:
 def _fit(size: tuple[int, int], max_width: int) -> tuple[int, int]:
     scale = min(max_width / size[0], max_width * 1.25 / size[1])
     return max(1, round(size[0] * scale)), max(1, round(size[1] * scale))
+
+
+def _jpeg(picture: Image.Image, quality: int) -> Image.Image:
+    """Zapisany i otwarty jeszcze raz, zeby zlapal kwadraty po kompresji."""
+    buffer = io.BytesIO()
+    picture.save(buffer, "JPEG", quality=quality)
+    return Image.open(buffer).convert("RGB")
+
+
+def _fry(picture: Image.Image, color: float, contrast: float, sharpness: float, noise: float, quality: int) -> Image.Image:
+    size = picture.size
+    picture = _jpeg(picture.resize((max(1, size[0] // 2), max(1, size[1] // 2))), quality).resize(size)
+    picture = ImageEnhance.Color(picture).enhance(color)
+    picture = ImageEnhance.Contrast(picture).enhance(contrast)
+    # cieplej: wiecej czerwieni, mniej niebieskiego
+    red, green, blue = picture.split()
+    picture = Image.merge("RGB", (red.point(lambda v: min(255, v * 1.15)), green, blue.point(lambda v: v * 0.8)))
+    grain = Image.effect_noise(size, noise).convert("RGB")
+    picture = ImageChops.add(picture, grain, offset=-128)
+    return _jpeg(ImageEnhance.Sharpness(picture).enhance(sharpness), quality)
+
+
+def _glitch(picture: Image.Image) -> Image.Image:
+    width, height = picture.size
+    shift = max(2, width // 40)
+    picture = ImageEnhance.Contrast(ImageEnhance.Color(picture).enhance(2.2)).enhance(1.5)
+    red, green, blue = picture.split()
+    picture = Image.merge("RGB", (ImageChops.offset(red, shift, 0), green, ImageChops.offset(blue, -shift, 0)))
+    for _ in range(9):
+        top = random.randrange(height)
+        bottom = min(height, top + random.randint(1, max(1, height // 12)))
+        band = picture.crop((0, top, width, bottom))
+        picture.paste(ImageChops.offset(band, random.randint(-width // 6, width // 6), 0), (0, top))
+    return picture
+
+
+def _apply(picture: Image.Image, effect: str) -> Image.Image:
+    if effect == "smazony":
+        return _fry(picture, color=3.5, contrast=1.8, sharpness=6, noise=18, quality=18)
+    if effect == "spalony":
+        return _fry(ImageOps.posterize(picture, 3), color=8, contrast=3.5, sharpness=15, noise=45, quality=6)
+    if effect == "przester":
+        return _glitch(picture)
+    return picture
 
 
 def _animate(picture: Image.Image, animation: str, index: int, count: int) -> Image.Image:
@@ -181,26 +235,36 @@ def _frames(image: Image.Image, size: tuple[int, int], animation: str) -> tuple[
     return pictures, durations
 
 
-def render_meme(data: bytes, text: str, font: str = DEFAULT_FONT, animation: str = "brak") -> tuple[bytes, str]:
-    """Gotowy mem i nazwa pliku. Gif wejsciowy zostaje gifem, a animacja robi gif z kazdego obrazka."""
+def render_meme(
+    data: bytes, text: str, font: str = DEFAULT_FONT, animation: str = "brak", effect: str = "brak"
+) -> tuple[bytes, str]:
+    """Gotowy mem i nazwa pliku. Gif wejsciowy zostaje gifem, a animacja robi gif z kazdego obrazka.
+
+    Bez tekstu przechodzi tylko obrazek z efektem, wtedy bez bialego paska.
+    """
     text = clean_meme_text(text)
-    if not text:
-        raise ValueError("mem bez tekstu")
     animation = animation if animation in ANIMATIONS else "brak"
+    effect = effect if effect in EFFECTS else "brak"
+    if not text and effect == "brak":
+        raise ValueError("mem bez tekstu")
 
     source = _open(data)
     moving = animation != "brak" or getattr(source, "n_frames", 1) > 1
     upright = source.size if getattr(source, "n_frames", 1) > 1 else ImageOps.exif_transpose(source).size
-    for max_width in (480, 360, 260) if moving else (800,):
+    # ziarno zle sie pakuje w gifie, wiec z efektem od razu mniejszy
+    sizes = (800,) if not moving else (480, 360, 260) if effect == "brak" else (360, 260)
+    for max_width in sizes:
         size = _fit(upright, max_width)
         pictures, durations = _frames(_open(data), size, animation)
         width = max(size[0], _MIN_WIDTH)
-        header = _header(text, font, width)
+        header = _header(text, font, width) if text else None
+        top = header.height if header is not None else 0
         memes = []
         for picture in pictures:
-            meme = Image.new("RGB", (width, header.height + size[1]), "white")
-            meme.paste(header, (0, 0))
-            meme.paste(picture, ((width - size[0]) // 2, header.height))
+            meme = Image.new("RGB", (width, top + size[1]), "white")
+            if header is not None:
+                meme.paste(header, (0, 0))
+            meme.paste(_apply(picture, effect), ((width - size[0]) // 2, top))
             memes.append(meme)
 
         buffer = io.BytesIO()

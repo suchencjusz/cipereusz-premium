@@ -228,7 +228,7 @@ class TestBotNight(unittest.IsolatedAsyncioTestCase):
                 await self.bot.ideas_watchdog.coro(self.bot)
                 await self.bot.ideas_watchdog.coro(self.bot)
                 self.assertEqual(invent.await_count, 2)
-                self.assertFalse(invent.await_args.kwargs["cloud"])
+                self.assertTrue(invent.await_args.kwargs["background"])
                 self.server.up = False
                 self.night._checked = (float("-inf"), True)
                 await self.bot.ideas_watchdog.coro(self.bot)
@@ -237,6 +237,29 @@ class TestBotNight(unittest.IsolatedAsyncioTestCase):
             with mock.patch.object(self.night, "clock", lambda: datetime(2026, 12, 28, 14)):
                 await self.bot.ideas_watchdog.coro(self.bot)
             self.assertEqual(invent.await_count, 2)
+
+    async def test_ideas_once_a_night_and_never_in_cloud(self) -> None:
+        guild = SimpleNamespace(id=1)
+        memory = self.bot.memory
+        await memory.open()
+        self.addAsyncCleanup(memory.close)
+        for text in ("trąbił na policję", "zgubił szlifierkę", "wisi stówę za karpia", "przegrał w bilard", "uciekł z sauny"):
+            await memory.add_lore(1, "przypal", text, [])
+        run = self.bot.ideas_watchdog.coro
+        with mock.patch.object(type(self.bot), "guilds", new=[guild]), \
+                mock.patch("cipereusz_premium.features.ideas._now_local", lambda: datetime(2026, 12, 28, 8)):
+            with self.at(14):
+                await run(self.bot)
+            self.assertEqual(self.server.asked, [])
+            # nawet w ostatniej godzinie okna blad serwera nie przerzuca pomyslow do chmury
+            with self.at(8):
+                self.server.answers = [refusal(400, "context size"), "nic z tego", "nic z tego"]
+                await run(self.bot)
+                self.assertEqual(await memory.get_setting("ideas:1"), "")
+                await run(self.bot)
+                await run(self.bot)
+        self.assertEqual(len(self.server.asked), 2)
+        self.assertEqual(self.cloud, [])
 
     def test_always_until_comes_from_env(self) -> None:
         with mock.patch.dict(os.environ, {"TOKEN_DISCORD": "x", "GROQ_API_KEY": "x", "NIGHT_ALWAYS_UNTIL": "2026-12-27 23:59"}):

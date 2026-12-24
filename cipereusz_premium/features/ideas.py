@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 
@@ -14,18 +15,23 @@ from ..ideas import (
     MAX_WAITING,
     MIN_LORE,
     build_request,
+    describe,
+    drop_repeats,
     parse_ideas,
-    pieces,
+    pick,
 )
 from ..jobs import tracked
 from ..llm import NoModelError
 from ..persona import ABILITIES
+from ..text import truncate_words
 from .common import _BUSY_REPLY, _NO_MODEL, _now_local
 
 log = logging.getLogger(__name__)
 
 # tyle nieprzejrzanych pomyslow, gdy powstaja bez przerwy; /pomysly odhacz wszystko robi miejsce
 _IDEAS_NON_STOP_MAX = 100
+# tyle ostatnich par dane/obliczenie bot pamieta, zeby ich nie powtarzac
+_HISTORY_MAX = 200
 
 
 class IdeasMixin:
@@ -71,38 +77,24 @@ class IdeasMixin:
 
     @tasks.loop(minutes=15)
     async def ideas_watchdog(self) -> None:
-        """Raz na dobe o 4 w nocy (z nocnym serwerem w jego godzinach); gdy modele leza, probuje co kwadrans."""
-        today = f"{_now_local():%Y-%m-%d}"
+        """Tylko na wlasnym serwerze, nigdy w chmurze: raz na noc, a do NIGHT_ALWAYS_UNTIL co kwadrans."""
         night = self.llm.night
-        if night is not None and night.always():
-            await self._ideas_non_stop()
+        if night is None or not await night.ready():
             return
-        if not self._night_window(4, 8) or not await self._night_turn():
-            return
+        today = f"{_now_local():%Y-%m-%d}"
+        non_stop = night.always()
         for guild in self.guilds:
+            key = f"ideas:{guild.id}"
             try:
-                key = f"ideas:{guild.id}"
-                if await self.memory.get_setting(key) == today:
+                if not non_stop and await self.memory.get_setting(key) == today:
                     continue
-                if len(await self.memory.get_ideas(guild.id)) < MAX_WAITING:
+                if len(await self.memory.get_ideas(guild.id)) < (_IDEAS_NON_STOP_MAX if non_stop else MAX_WAITING):
                     ids = await self._invent_modules(guild.id, background=True)
                     log.info("pomysly: gildia=%s nowych=%d", guild.id, len(ids or ()))
-                await self.memory.set_setting(key, today)
-            except Exception:
-                log.exception("pomysly nieudane (gildia=%s)", guild.id)
-
-    async def _ideas_non_stop(self) -> None:
-        """Do NIGHT_ALWAYS_UNTIL pomysly powstaja co kwadrans, ale tylko na wlasnym serwerze, nie w chmurze."""
-        if not await self.llm.night.ready():
-            return
-        for guild in self.guilds:
-            try:
-                if len(await self.memory.get_ideas(guild.id)) >= _IDEAS_NON_STOP_MAX:
-                    continue
-                ids = await self._invent_modules(guild.id, background=True, cloud=False)
-                log.info("pomysly bez przerwy: gildia=%s nowych=%d", guild.id, len(ids or ()))
+                if not non_stop:
+                    await self.memory.set_setting(key, today)
             except NoModelError as exc:
-                log.warning("pomysly bez przerwy: %s", exc)
+                log.warning("pomysly: %s", exc)
             except Exception:
                 log.exception("pomysly nieudane (gildia=%s)", guild.id)
 
@@ -111,24 +103,41 @@ class IdeasMixin:
         await self.wait_until_ready()
 
     @tracked("wymyśla pomysły na moduły")
-    async def _invent_modules(self, guild_id: int, *, background: bool = False, cloud: bool = True) -> set[int] | None:
-        """Wymysla moduly z wylosowanych klockow, z pamiecia jako przyprawa. Zwraca numery nowych; None, gdy pamiec jest za pusta."""
+    async def _invent_modules(self, guild_id: int, *, background: bool = False) -> set[int] | None:
+        """Wymysla moduly z klockow, z pamiecia jako przyprawa; w tle tylko na wlasnym serwerze.
+
+        Zwraca numery nowych; None, gdy pamiec jest za pusta.
+        """
         async with self._ideas_lock:
-            entries = await self.memory.sample_lore(guild_id, newest=8, older=8)
+            entries = await self.memory.sample_lore(guild_id, newest=4, older=4)
             if len(entries) < MIN_LORE:
                 return None
             people = await self.memory.get_profiles(user_id for entry in entries for user_id in entry.user_ids)
             names = {person.user_id: person.name for person in people}
-            memories = [f"{person.name}: {person.profile}" for person in people if person.profile]
+            memories = []
             for entry in entries:
                 who = ", ".join(names[user_id] for user_id in sorted(entry.user_ids) if user_id in names)
                 memories.append(f"[{entry.date}] {f'({who}) ' if who else ''}{entry.text}")
-            abilities = f"{ABILITIES}\n- komendy: {', '.join(sorted(command.name for command in self.commands))}"
-            request = build_request(memories, abilities, (await self.memory.idea_titles(guild_id))[-60:], pieces())
+            memories += [f"{person.name}: {truncate_words(person.profile, 150)}" for person in people if person.profile]
+
+            known = await self.memory.idea_titles(guild_id)
+            key = f"ideas_used:{guild_id}"
+            history = json.loads(await self.memory.get_setting(key) or "[]")
+            pairs = pick(history)
+            request = build_request(memories, self._abilities(), known, describe(pairs))
             script = await self.llm.write_script(
-                IDEAS_PROMPT, request, _IDEAS_MAX_TOKENS, patient=True, background=background, cloud=cloud
+                IDEAS_PROMPT, request, _IDEAS_MAX_TOKENS, patient=True, background=background, cloud=not background
             )
-            return set(await self.memory.add_ideas(guild_id, parse_ideas(script)))
+            await self.memory.set_setting(key, json.dumps([*history, *pairs][-_HISTORY_MAX:]))
+            fresh = drop_repeats(parse_ideas(script), [*known, *(command.name for command in self.commands)])
+            return set(await self.memory.add_ideas(guild_id, fresh))
+
+    def _abilities(self) -> str:
+        """Co bot juz umie, z opisami: sama nazwa komendy nic modelowi nie mowi."""
+        commands = sorted((command.name, command.help or "") for command in self.commands)
+        lines = [f"- /{name}: {about}" for name, about in commands if not about.startswith("(admin)")]
+        # pierwsza linia ABILITIES to instrukcja do rozmowy, a nie umiejetnosc
+        return "\n".join([ABILITIES.partition("\n")[2], *lines])
 
     async def _show_ideas(
         self, ctx: Any, ideas: list[tuple[int, str, str, str]], empty: str = "brak pomysłów, wymyśl nowe przez /wymysl"
@@ -136,10 +145,11 @@ class IdeasMixin:
         if not ideas:
             await ctx.respond(empty, ephemeral=True)
             return
-        # po 5, zeby zmiescic sie w limicie 6000 znakow na wiadomosc
-        for start in range(0, len(ideas), 5):
-            embed = discord.Embed(title="💡 moduły, które chcę mieć", color=discord.Color.gold())
-            for number, day, title, body in ideas[start:start + 5]:
-                embed.add_field(name=f"{number}. {title} ({day})", value=body, inline=False)
-            embed.set_footer(text="przejrzane odhaczasz przez /pomysly <numer> albo /pomysly wszystko")
-            await ctx.respond(embed=embed, ephemeral=True)
+        embeds = [
+            discord.Embed(title=f"💡 {number}. {title} ({day})", description=body, color=discord.Color.gold())
+            for number, day, title, body in ideas
+        ]
+        embeds[-1].set_footer(text="przejrzane odhaczasz przez /pomysly <numer> albo /pomysly wszystko")
+        # discord przyjmuje najwyzej 6000 znakow na wiadomosc, a opis ma do 1800
+        for start in range(0, len(embeds), 3):
+            await ctx.respond(embeds=embeds[start:start + 3], ephemeral=True)

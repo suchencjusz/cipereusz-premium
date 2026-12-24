@@ -326,8 +326,11 @@ class StatusMixin:
 
         lines = []
         if self.config.ideas_enabled:
-            non_stop = night is not None and night.always()
-            lines.append("pomysły na moduły: " + ("co kwadrans" if non_stop else await tonight(f"ideas:{guild.id}")))
+            if night is None:
+                when = "tylko przez /wymysl, w tle potrzebny jest nocny serwer"
+            else:
+                when = "co kwadrans" if night.always() else await tonight(f"ideas:{guild.id}")
+            lines.append(f"pomysły na moduły: {when}")
         if self.config.archive_enabled:
             lines.append(f"nocne zadania (gwara, słownik, przepowiednia): {await tonight(f'noc:{guild.id}')}")
             if await self.memory.get_setting(f"kod_czeka:{guild.id}"):

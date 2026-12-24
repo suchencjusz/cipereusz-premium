@@ -34,6 +34,7 @@ _HELP_GROUPS = (
     ("rozmowa i pamięć", ("pomoc", "pamiec", "tryb", "raport", "radio", "sponsor", "dolacz", "wyjdz")),
     ("archiwum i słowa", ("kod", "slownik", "cmentarz", "gramatyka", "rytm", "detonator", "sejsmograf")),
     ("stan bota", ("status", "mysli", "api")),
+    ("obrazki", ("anomalia",)),
     ("admin", (
         "pobierz", "analiza", "sql", "noc", "zapomnij", "uczsie", "zbierzobrazki", "nawiedz", "pomysly", "wymysl", "teczka", "dbtest", "eksport",
     )),

@@ -124,7 +124,10 @@ class TestBotAnalysis(unittest.IsolatedAsyncioTestCase):
         self.assertIn("nie wolno używać messages", self.requests[1]["messages"][-1]["content"])
         self.assertIn("ogolny | 400", self.requests[2]["messages"][-1]["content"])
         self.assertIn("tabeli wiadomosci", self.requests[0]["messages"][0]["content"])
+        self.assertEqual(result.rejected[0][1], "nie wolno używać messages, jest tylko tabela wiadomosci")
+        self.assertEqual(analysis.Analysis.from_json(result.to_json()).rejected, result.rejected)
         embed = _analysis_embed(result)
+        self.assertIn("2. razem", embed.footer.text)
         self.assertIn("400", embed.description)
         self.assertIn("SELECT kanal", embed.fields[0].value)
 
@@ -141,7 +144,7 @@ class TestBotAnalysis(unittest.IsolatedAsyncioTestCase):
             "SELECT dzien_tygodnia, COUNT(*) AS ile FROM wiadomosci GROUP BY 1 ORDER BY ile LIMIT 1",
             "Najciszej jest w dzień, którego nikt nie lubi.",
         ]
-        await self.bot._night_analyses(self.guild)
+        self.assertEqual(await self.bot._night_analyses(self.guild), 2)
         queued = await self.bot._queued_analyses(GUILD)
         self.assertEqual([item.question for item in queued], [
             "O której godzinie piszemy najwięcej?", "Który dzień tygodnia jest najcichszy?",

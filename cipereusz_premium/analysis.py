@@ -10,7 +10,7 @@ import random
 import re
 import sqlite3
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -137,6 +137,8 @@ class Analysis:
     columns: list[str]
     rows: list[tuple[Any, ...]]
     summary: str = ""
+    # odrzucone wczesniej zapytania i powody, do testow admina
+    rejected: list[tuple[str, str]] = field(default_factory=list)
 
     @property
     def table(self) -> str:
@@ -144,12 +146,13 @@ class Analysis:
 
     def to_json(self) -> dict[str, Any]:
         return {"question": self.question, "sql": self.sql, "columns": self.columns,
-                "rows": [list(row) for row in self.rows], "summary": self.summary}
+                "rows": [list(row) for row in self.rows], "summary": self.summary,
+                "rejected": [list(pair) for pair in self.rejected]}
 
     @classmethod
     def from_json(cls, data: Mapping[str, Any]) -> "Analysis":
-        return cls(data["question"], data["sql"], list(data["columns"]),
-                   [tuple(row) for row in data["rows"]], data.get("summary", ""))
+        return cls(data["question"], data["sql"], list(data["columns"]), [tuple(row) for row in data["rows"]],
+                   data.get("summary", ""), [tuple(pair) for pair in data.get("rejected", [])])
 
 
 def schema(count: int, first: str, last: str) -> str:

@@ -29,8 +29,8 @@ MIN_DAYS = 30
 TREMOR = 3.0
 BIG = 5.0
 # sam z siebie bot odzywa sie przy wstrzasie, jaki zdarza sie raz na tyle dni, i nie czesciej niz co ALARM_GAP_DAYS
-ALARM_EVERY_DAYS = 120
-ALARM_GAP_DAYS = 60
+ALARM_EVERY_DAYS = 45
+ALARM_GAP_DAYS = 14
 # wstrzas glowny: najsilniejszy w promieniu trzech godzin; slabsze obok to wstrzasy wtorne
 AFTERSHOCK_SLOTS = 18
 # po trzesieniu Ziemi czat ma tyle czasu, zeby sie "zatrzasc"

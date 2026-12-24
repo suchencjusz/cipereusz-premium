@@ -51,11 +51,11 @@ class TestSeismo(unittest.TestCase):
         big = [t for t in result.tremors(windows) if t.magnitude >= seismo.BIG and t.slot in result.mainshocks]
         self.assertEqual(len(big), 10)
 
-    def test_alarm_level_is_reached_three_times_a_year(self) -> None:
+    def test_alarm_level_is_reached_eight_times_a_year(self) -> None:
         windows = bursts(365)
         result = seismo.study(windows, START, START + 365 * DAY, UTC)
         loud = [t for t in result.tremors(windows) if t.magnitude >= result.alarm and t.slot in result.mainshocks]
-        self.assertEqual(len(loud), 3)
+        self.assertEqual(len(loud), 8)
 
     def test_the_same_traffic_is_a_tremor_only_when_unusual(self) -> None:
         # w poludnie zawsze 20 wiadomosci, w nocy nic
@@ -163,7 +163,7 @@ class TestBotSeismo(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await self.bot._seismo_alarm(self.guild))
         self.assertEqual(len(self.channel.sent), 1)
         key = f"sejsmograf:{GUILD}"
-        for days, announced in ((59, False), (61, True)):
+        for days, announced in ((13, False), (15, True)):
             await self.bot.memory.set_setting(key, str(time.time() - days * 86400))
             self.assertEqual(await self.bot._seismo_alarm(self.guild), announced)
         self.assertIn("epicentrum <#77>", self.channel.sent[0])

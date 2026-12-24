@@ -219,6 +219,12 @@ def coupling(result: Study, quakes: Iterable[Quake]) -> Coupling | None:
 
 # --- opis ----------------------------------------------------------------------
 
+EXPLANATION = (
+    "co 10 minut liczę wiadomości i porównuję z tym, ile zwykle pada o tej godzinie. dużo więcej niż zwykle = wstrząs.\n"
+    "**magnituda**: siła wstrząsu; o 1 więcej to 10 razy większe odchylenie, a 5 zdarza się tu mniej więcej raz na miesiąc\n"
+    "**epicentrum**: kanał, na którym pisano wtedy najwięcej\n"
+    "**górny wykres**: wstrząsy czatu, **dolny**: prawdziwe trzęsienia ziemi na całym świecie w tym samym czasie"
+)
 
 def number(value: float) -> str:
     return f"{value:.1f}".replace(".", ",")

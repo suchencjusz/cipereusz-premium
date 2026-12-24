@@ -158,6 +158,7 @@ class TestBotSeismo(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.channel.sent), 1)
         self.assertIn("epicentrum <#77>", self.channel.sent[0])
         self.assertNotIn(ZENOBI.display_name, self.channel.sent[0])
+        self.assertIn("magnituda to siła wstrząsu", self.channel.sent[0])
 
     async def test_small_tremor_stays_silent(self) -> None:
         await self.history()
@@ -179,6 +180,8 @@ class TestBotSeismo(unittest.IsolatedAsyncioTestCase):
         self.assertIn("epicentrum <#5>", fields["czat, ostatnia doba"])
         self.assertIn("6,1", fields["Ziemia, ostatnia doba"])
         self.assertIn("sam traf", fields["czy to przez Ziemię?"])
+        for word in ("magnituda", "epicentrum", "dolny"):
+            self.assertIn(word, reply["embed"].description)
         self.assertEqual(reply["file"].filename, "sejsmograf.png")
 
     async def test_command_works_when_usgs_is_down(self) -> None:

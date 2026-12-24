@@ -2670,7 +2670,7 @@ class CipekBot(bridge.Bot):
             strongest = max(tremors, key=lambda tremor: tremor.magnitude)
             chat = f"wstrząsów: {len(tremors)}, najsilniejszy {self._tremor_text(strongest)}"
         image = await asyncio.to_thread(seismo.render, tremors, recent, end, _get_local_tz())
-        embed = discord.Embed(title="🌋 sejsmograf serwera", color=discord.Color.dark_teal())
+        embed = discord.Embed(title="🌋 sejsmograf serwera", description=seismo.EXPLANATION, color=discord.Color.dark_teal())
         for name, value in (
             ("czat, ostatnia doba", chat),
             ("Ziemia, ostatnia doba", earth),
@@ -2710,7 +2710,10 @@ class CipekBot(bridge.Bot):
             return False
         await self.memory.set_setting(key, str(time.time()))
         await channel.send(
-            f"🌋 wstrząs {self._tremor_text(big)}. taki zdarza się tu średnio raz na miesiąc, wykres: /sejsmograf"
+            "🌋 **trzęsienie czatu!** nagle piszecie dużo więcej niż zwykle o tej porze.\n"
+            f"magnituda {self._tremor_text(big)}\n"
+            "magnituda to siła wstrząsu (5 zdarza się tu średnio raz na miesiąc), epicentrum to kanał, "
+            "na którym pisano najwięcej. wykres i reszta: /sejsmograf"
         )
         log.info("sejsmograf: gildia=%s alarm %.1f", guild.id, big.magnitude)
         return True

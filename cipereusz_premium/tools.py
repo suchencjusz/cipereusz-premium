@@ -172,7 +172,7 @@ def create_default_tools() -> ToolRegistry:
         max_results = max(1, min(5, max_results))
 
         def _do_search() -> list[dict[str, str]]:
-            from duckduckgo_search import DDGS
+            from ddgs import DDGS
 
             out: list[dict[str, str]] = []
             with DDGS() as ddgs:

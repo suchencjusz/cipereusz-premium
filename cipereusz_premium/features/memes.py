@@ -144,9 +144,18 @@ class MemesMixin:
         if channel_id == channel.id:
             return True
         source = channel.guild.get_channel_or_thread(channel_id)
-        if source is None or source.type == discord.ChannelType.private_thread:
+        if source is None:
             return False
         if (nsfw or is_nsfw(source)) and not is_nsfw(channel):
+            return False
+        return MemesMixin._visible_from(source, channel)
+
+    @staticmethod
+    def _visible_from(source: Any, channel: Any) -> bool:
+        """Czy kazdy, kto widzi channel, widzi tez source."""
+        if source.id == channel.id:
+            return True
+        if source.type == discord.ChannelType.private_thread:
             return False
         # role i osoby z wlasnymi uprawnieniami na ktoryms z tych kanalow (watek ma je po rodzicu)
         viewers = list(channel.guild.roles)

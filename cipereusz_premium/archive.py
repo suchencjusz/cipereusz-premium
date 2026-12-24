@@ -47,6 +47,17 @@ class Silence:
         return self.end - self.start
 
 
+@dataclass(slots=True)
+class Traffic:
+    """Ile jedna osoba napisala na jednym kanale w pierwszej i drugiej czesci okresu."""
+
+    channel_id: int
+    author_id: int
+    author: str
+    older: int
+    recent: int
+
+
 class Archive:
     def __init__(self, path: str) -> None:
         self.path = path
@@ -198,6 +209,18 @@ class Archive:
         for slot, channel_id, count in rows:
             windows.setdefault(int(slot), {})[int(channel_id)] = int(count)
         return windows
+
+    async def traffic(self, guild_id: int, since: float, middle: float) -> list[Traffic]:
+        """Kto gdzie ile pisal od since do middle i od middle do teraz."""
+        # przy MAX(at) sqlite bierze author z tego samego, czyli najnowszego wiersza
+        rows = await self._fetchall(
+            """
+            SELECT channel_id, author_id, author, SUM(at < ?), SUM(at >= ?), MAX(at)
+            FROM messages WHERE guild_id = ? AND at >= ? GROUP BY channel_id, author_id
+            """,
+            (middle, middle, guild_id, since),
+        )
+        return [Traffic(*row[:5]) for row in rows]
 
     async def silences(self, guild_id: int, min_seconds: float, before: float, limit: int = 300) -> list[Silence]:
         """Przerwy w pisaniu dluzsze niz min_seconds, od najnowszej, razem z wiadomoscia, ktora je przerwala."""

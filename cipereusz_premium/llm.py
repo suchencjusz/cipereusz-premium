@@ -110,6 +110,11 @@ async def ask_openrouter(client: openai.AsyncOpenAI, model: str, max_tokens: int
     return response
 
 
+def _key_spent(exc: Exception) -> bool:
+    """Klucz openroutera wydal swoj limit dolarow; wroci najwczesniej za kilka godzin albo dni."""
+    return getattr(exc, "status_code", None) == 403 and "limit exceeded" in str(exc).lower()
+
+
 def _reason(exc: Exception) -> str:
     """Powod odmowy modelu po ludzku, do /api."""
     status = getattr(exc, "status_code", None)
@@ -124,6 +129,8 @@ def _reason(exc: Exception) -> str:
         return "brak środków albo limit klucza"
     if status == 404:
         return "niedostępny albo zablokowany w ustawieniach prywatności"
+    if _key_spent(exc):
+        return "wyczerpany limit klucza"
     if status in (401, 403):
         return "klucz odrzucony"
     if isinstance(exc, (TimeoutError, openai.APITimeoutError)):
@@ -180,6 +187,8 @@ def _pause_after(exc: Exception) -> float:
             return max(1.0, float(exc.response.headers.get("retry-after", "")))  # type: ignore[attr-defined]
         except ValueError:
             return 30.0
+    if _key_spent(exc):
+        return 3600.0
     if isinstance(exc, (TimeoutError, openai.APITimeoutError)):
         # kazda taka proba kosztuje rozmowce kilka sekund, wiec model odpoczywa dluzej
         return 120.0
@@ -279,7 +288,7 @@ class GroqService:
 
     def _pause(self, model: str, exc: Exception) -> float:
         seconds = _pause_after(exc)
-        if model in self.openrouter_paid_models:
+        if model in self.openrouter_paid_models and not _key_spent(exc):
             seconds = min(seconds, _PAID_MAX_PAUSE)
         self._paused_until[model] = time.monotonic() + seconds
         self._last_reason[model] = _reason(exc)
@@ -633,11 +642,13 @@ class GroqService:
         return " ".join(strip_think(response.choices[0].message.content or "").split())[:400]
 
     async def write_script(
-        self, system_prompt: str, user_prompt: str, max_tokens: int, *, patient: bool = False, background: bool = False
+        self, system_prompt: str, user_prompt: str, max_tokens: int, *, patient: bool = False, background: bool = False,
+        cloud: bool = True,
     ) -> str:
         """Dluzszy tekst z podzialem na linie (generate_reply skleja wszystko w jedna).
 
         background: nikt nie czeka, wiec w nocy pisze wlasny serwer, a gdy nie odpowiada, chmura.
+        cloud=False: tylko wlasny serwer, bez zuzywania limitow chmury.
         """
         self.stats.chat_requests += 1
         messages = [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}]
@@ -645,7 +656,9 @@ class GroqService:
             try:
                 return await self.night.ask(messages, max_tokens, temperature=0.9)
             except Exception as exc:
-                log.warning("noc: %s nie odpowiedzial, pisze chmura: %s", self.night.model, str(exc)[:300] or type(exc).__name__)
+                log.warning("noc: %s nie odpowiedzial: %s", self.night.model, str(exc)[:300] or type(exc).__name__)
+        if not cloud:
+            raise NoModelError("nocny serwer nie odpowiedzial, a to zadanie nie idzie do chmury")
         try:
             response, used_model = await self._create(
                 self.chat_model, max_tokens, patient=patient, messages=messages, temperature=0.9

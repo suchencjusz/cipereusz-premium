@@ -229,7 +229,7 @@ class TestBotArchive(unittest.IsolatedAsyncioTestCase):
             yield
 
         broken.history = history
-        with self.assertLogs("cipereusz_premium.bot", "ERROR"):
+        with self.assertLogs("cipereusz_premium.features.archive", "ERROR"):
             await self.bot._download_history(SimpleNamespace(id=GUILD), [broken, working], report)
         self.assertIn("nowych 3", report.sent[-1])
         self.assertIn("#zepsuty", report.sent[-1])
@@ -243,7 +243,7 @@ class TestBotArchive(unittest.IsolatedAsyncioTestCase):
         now = datetime(2026, 12, 10, 18, tzinfo=tz)
         self.bot.last_activity[GUILD] = now - timedelta(hours=4)
         guild = SimpleNamespace(id=GUILD, get_member=lambda _id: None)
-        with mock.patch("cipereusz_premium.bot._get_local_tz", return_value=tz):
+        with mock.patch("cipereusz_premium.features.rhythm._get_local_tz", return_value=tz):
             silence = await self.bot._tape(guild, now)
             self.assertEqual(silence.message_id, 2)
             target, situation = await self.bot._tape_poke(guild, silence, now, ("10", "Zenobi"))
@@ -333,10 +333,10 @@ class TestBotArchive(unittest.IsolatedAsyncioTestCase):
         guild = SimpleNamespace(id=GUILD, me=object(), text_channels=[channel], get_member=lambda _id: None)
         self.bot._last_channel[GUILD] = 5
         self.answers = ["coś cicho dziś, jakby kogoś brakowało"]
-        with mock.patch("cipereusz_premium.bot._get_local_tz", return_value=tz), \
-                mock.patch("cipereusz_premium.bot._now_local", return_value=now), \
+        with mock.patch("cipereusz_premium.features.rhythm._get_local_tz", return_value=tz), \
+                mock.patch("cipereusz_premium.features.rhythm._now_local", return_value=now), \
                 mock.patch.object(self.bot, "get_channel", return_value=channel), \
-                mock.patch("cipereusz_premium.bot.time.time", return_value=now.timestamp()):
+                mock.patch("cipereusz_premium.features.rhythm.time.time", return_value=now.timestamp()):
             self.assertTrue(await self.bot._check_rhythm(guild))
             self.assertFalse(await self.bot._check_rhythm(guild))
         self.assertEqual(channel.sent, ["coś cicho dziś, jakby kogoś brakowało"])
@@ -368,7 +368,7 @@ class TestBotArchive(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([rule["examples"][0] for rule in saved], ["hrabiaex"])
 
     def test_help_lists_every_command_with_description(self) -> None:
-        from cipereusz_premium.bot import _HELP_GROUPS
+        from cipereusz_premium.features.status import _HELP_GROUPS
 
         listed = [name for _, names in _HELP_GROUPS for name in names]
         self.assertEqual(sorted(listed), sorted(command.name for command in self.bot.commands))

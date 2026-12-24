@@ -73,7 +73,7 @@ class TestNightJobs(unittest.IsolatedAsyncioTestCase):
         with (
             mock.patch("cipereusz_premium.words.scribe_rules", return_value=[rule]),
             mock.patch("cipereusz_premium.words.server_words", return_value=[entry]),
-            mock.patch("cipereusz_premium.bot._rule_id", return_value="x"),
+            mock.patch("cipereusz_premium.features.slang._rule_id", return_value="x"),
         ):
             await self.bot._night_jobs(self.guild, self.now)
             self.assertEqual(self.bot.llm.write_script.await_count, 3)

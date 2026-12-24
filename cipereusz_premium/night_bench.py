@@ -17,7 +17,8 @@ import time
 import openai
 from dotenv import load_dotenv
 
-from .bot import _DEFINE_PROMPT, _JUDGE_PROMPT, _NIGHT_TEST
+from .features.slang import _DEFINE_PROMPT, _JUDGE_PROMPT
+from .features.status import _NIGHT_TEST
 from .night import no_thinking
 from .ideas import IDEAS_PROMPT, MAX_TOKENS as IDEAS_MAX_TOKENS, build_request
 from .text import strip_think

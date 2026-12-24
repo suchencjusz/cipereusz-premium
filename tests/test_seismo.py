@@ -186,7 +186,7 @@ class TestBotSeismo(unittest.IsolatedAsyncioTestCase):
         await self.write(self.end - 1, 30)
         quake = datetime.fromtimestamp((self.end - 3) * seismo.SLOT, UTC)
         answer = f"time,mag,place\n{quake:%Y-%m-%dT%H:%M:%S}.000Z,6.1,Fiji\n"
-        with mock.patch("cipereusz_premium.bot._fetch_url", return_value=answer) as fetch:
+        with mock.patch("cipereusz_premium.features.seismo._fetch_url", return_value=answer) as fetch:
             reply = await self.bot._seismo_reply(GUILD)
             await self.bot._seismo_reply(GUILD)
         self.assertEqual(fetch.call_count, 1)
@@ -200,7 +200,7 @@ class TestBotSeismo(unittest.IsolatedAsyncioTestCase):
 
     async def test_command_works_when_usgs_is_down(self) -> None:
         await self.history()
-        with mock.patch("cipereusz_premium.bot._fetch_url", side_effect=OSError("lezy")):
+        with mock.patch("cipereusz_premium.features.seismo._fetch_url", side_effect=OSError("lezy")):
             reply = await self.bot._seismo_reply(GUILD)
         self.assertIn("USGS nie odpowiada", {item.name: item.value for item in reply["embed"].fields}["czy to przez Ziemię?"])
 

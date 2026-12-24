@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
+import sys
 import time
 from typing import Any
 
@@ -12,7 +14,7 @@ from discord.ext import bridge, tasks
 
 from ..gallery import Picture
 from ..jobs import tracked
-from ..memes import ANIMATIONS, EFFECTS, parse_meme_line, render_meme, thumbnail
+from ..memes import ANIMATIONS, EFFECTS, MEME_MAX_BYTES, parse_meme_line, render_meme, thumbnail
 from ..text import drop_urls, truncate_words
 from .common import (
     _ARCHIVE_MAX_BYTES,
@@ -28,6 +30,8 @@ log = logging.getLogger(__name__)
 
 # po nieudanym opisie obrazka tyle sekund przerwy, zeby nie palic limitu na zapchany model
 _DESCRIBE_BREAK = 600
+# jaka czesc wrzucanych obrazkow jest z archiwum serwera, reszta to gify z kranusa
+_ARCHIVE_SHARE = 0.8
 
 
 class MemesMixin:
@@ -113,8 +117,11 @@ class MemesMixin:
         if time.monotonic() < self._describe_after:
             return
         try:
-            for picture in await self.gallery.undescribed(self.config.image_describe_daily, limit=6):
-                if not self.llm.can_describe:
+            at_home = self.llm.describes_at_home
+            # dzienny limit chroni chmure, wlasnego serwera nie dotyczy
+            per_day = sys.maxsize if at_home else self.config.image_describe_daily
+            for picture in await self.gallery.undescribed(per_day, limit=6):
+                if not (await self.llm.night.ready() if at_home else self.llm.can_describe):
                     return
                 try:
                     jpeg = await asyncio.to_thread(lambda path=picture.path: thumbnail(path.read_bytes()))
@@ -192,10 +199,31 @@ class MemesMixin:
                     break
         return found
 
+    async def _archive_file(
+        self, channel: Any, topic: str = "", *, rested: bool = False
+    ) -> tuple[Picture, tuple[bytes, str]] | None:
+        """Obrazek z archiwum bez przerobek, gotowy do wyslania; None, gdy zaden sie nie nadaje."""
+        people = await self.memory.find_people(topic) if topic else []
+        for picture in await self._meme_pictures(channel, people, topic, limit=5, rested=rested):
+            try:
+                data = await asyncio.to_thread(picture.path.read_bytes)
+            except OSError:
+                log.warning("obrazki: brak pliku %s", picture.path)
+                continue
+            if len(data) <= MEME_MAX_BYTES:
+                return picture, (data, f"obrazek{picture.path.suffix}")
+        return None
+
+    async def _pick_picture(self, channel: Any, topic: str = "") -> tuple[Picture, tuple[bytes, str]] | str:
+        """Obrazek sam z siebie: zwykle z archiwum, czasem adres gifa z kranusa; pusty tekst, gdy nie ma nic."""
+        if random.random() < _ARCHIVE_SHARE:
+            return await self._archive_file(channel, topic, rested=True) or await self._pick_image_url()
+        return await self._pick_image_url() or await self._archive_file(channel, topic, rested=True) or ""
+
     async def _kranus_picture(self, channel: Any) -> tuple[bytes | None, bytes | None]:
         """Losowy gif z kranusa i jego pierwsza klatka dla modelu; (None, None), gdy sie nie da."""
         for _ in range(3):
-            data = await self._fetch_image_bytes(await self._pick_image_url(channel.guild.id, source="kranus"))
+            data = await self._fetch_image_bytes(await self._pick_image_url())
             if data is None:
                 continue
             try:

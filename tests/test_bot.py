@@ -19,6 +19,7 @@ try:
     from groq import RateLimitError
     from PIL import Image
 
+    from cipereusz_premium.night import NightModel
     from cipereusz_premium.bot import CipekBot
     from cipereusz_premium.features.chat import _EFFECT_REQUEST_RE, _MEME_REQUEST_RE, _NO_MEME_RE, _wanted_effect
     from cipereusz_premium.config import load_config
@@ -1319,6 +1320,54 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         await self.bot.describe_images.coro(self.bot)
         self.assertEqual((await self.bot.gallery.find(GUILD))[0].description, "Czerwony prostokąt.")
         self.assertEqual((sent[0]["model"], self.requests), ("google/gemma-4-31b-it:free", []))
+
+    async def test_pictures_are_described_at_home_only_at_night(self) -> None:
+        await self._open_gallery()
+        cloud = self._fake_openrouter("z chmury")
+        self.bot.llm.openrouter_vision_model = "google/gemma-4-31b-it:free"
+        self.bot.config.image_describe_daily = 0
+        hour = 14
+        night = NightModel("http://x/v1", "bielik", (3, 9), lambda: datetime(2026, 12, 28, hour), think="low", vision_model="qwen3-vl:4b")
+        night.ping = mock.AsyncMock(return_value=True)
+        night.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=self._create)))
+        self.bot.llm.night = night
+        await self.bot._archive_images(self._picture_message(1, ZENOBI, "", FakeChannel(5)))
+        await self.bot.describe_images.coro(self.bot)
+        self.assertEqual((await self.bot.gallery.count(), self.requests), ((1, 0), []))
+
+        hour = 4
+        self.answers = ["Czerwony\nprostokąt."]
+        await self.bot.describe_images.coro(self.bot)
+        self.assertEqual((await self.bot.gallery.find(GUILD))[0].description, "Czerwony prostokąt.")
+        self.assertEqual((self.requests[0]["model"], self.requests[0]["reasoning_effort"], cloud), ("qwen3-vl:4b", "none", []))
+
+    async def test_send_image_takes_matching_picture_from_archive(self) -> None:
+        await self._open_gallery()
+        channel = FakeChannel(5)
+        await self.bot._archive_images(self._picture_message(1, KLAKSON, "moj rower", channel))
+        await self.bot._archive_images(self._picture_message(2, KLAKSON, "kebab", channel, "blue"))
+        self.answers = [("send_image", '{"topic":"rower"}'), "masz"]
+        await self.bot.on_message(make_message(3, ZENOBI, "wrzuć obrazek z rowerem", channel, mentions=[BOT]))
+        self.assertIn("moj rower", self.requests[1]["messages"][-1]["content"])
+        self.assertEqual((channel.sent, channel.files[0].filename), (["masz"], "obrazek.png"))
+        self.assertEqual([left.caption for left in await self.bot.gallery.find(GUILD, rested=True)], ["kebab"])
+
+    async def test_spontaneous_picture_comes_from_archive_unless_hidden(self) -> None:
+        await self._open_gallery()
+        channel = FakeChannel(5)
+        for index, color in enumerate(("red", "blue")):
+            await self.bot._archive_images(self._picture_message(index, KLAKSON, "", channel, color))
+        with mock.patch.object(self.bot, "_pick_image_url", mock.AsyncMock(return_value="https://kranus.pro/1.gif")), \
+                mock.patch("cipereusz_premium.features.memes._ARCHIVE_SHARE", 1):
+            self.assertTrue(await self.bot._maybe_send_image_message(channel, chance=1, ping_user_id="10"))
+            with mock.patch.object(self.bot, "_can_show", return_value=False):
+                await self.bot._maybe_send_image_message(channel, chance=1)
+            await self.bot._maybe_send_image_message(channel, chance=1)
+            # oba obrazki odpoczywaja, wiec zostaje kranus
+            await self.bot._maybe_send_image_message(channel, chance=1)
+        self.assertEqual(channel.sent, ["<@10>", "https://kranus.pro/1.gif", "", "https://kranus.pro/1.gif"])
+        self.assertEqual(len(channel.files), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

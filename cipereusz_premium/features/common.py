@@ -72,6 +72,7 @@ class ToolContext:
     chat_image_note: str = "obrazek z tej rozmowy"
     # efekt z prosby, gdy model sam zadnego nie poda
     effect: str = "brak"
+    # zalacznik do odpowiedzi: mem albo obrazek z archiwum bez zmian
     meme: tuple[bytes, str] | None = None
     meme_picture_id: int = 0
 

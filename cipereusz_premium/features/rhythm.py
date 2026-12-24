@@ -114,7 +114,7 @@ class RhythmMixin:
         sent = ""
         if kind == "mem" and await self._send_random_meme(channel, guild.id, user_id, name):
             sent = "mem"
-        elif kind == "obrazek" and await self._maybe_send_image_message(channel, guild.id, chance=1.0, ping_user_id=user_id):
+        elif kind == "obrazek" and await self._maybe_send_image_message(channel, chance=1.0, ping_user_id=user_id):
             sent = "obrazek"
         elif kind == "pytanie" and await self._poke(
             channel, guild.id, user_id, name,

@@ -18,9 +18,10 @@ from .text import content_words, count_shared, fold, mentions_name
 
 log = logging.getLogger(__name__)
 
-# nieudany opis (np. wyczerpany limit) wraca po kilku godzinach, ale nie w nieskonczonosc
-_MAX_TRIES = 30
+# nieudany opis (np. wyczerpany limit) wraca po kilku godzinach, a po wielu probach raz na dobe
+_MANY_TRIES = 30
 _RETRY_HOURS = 2
+_RARE_RETRY_HOURS = 24
 # ten sam obrazek nie wraca w memie przez tyle dni
 _REST_DAYS = 7
 # z ilu najnowszych obrazkow serwera wybiera
@@ -166,17 +167,21 @@ class Gallery:
     async def undescribed(self, per_day: int, limit: int) -> list[Picture]:
         """Najnowsze obrazki bez opisu, o ile zostal dzienny limit zapytan."""
         today = _now()[:10]
-        retry_before = (datetime.now(timezone.utc) - timedelta(hours=_RETRY_HOURS)).isoformat()
+        now = datetime.now(timezone.utc)
+        retry_before, rare_before = (
+            (now - timedelta(hours=hours)).isoformat() for hours in (_RETRY_HOURS, _RARE_RETRY_HOURS)
+        )
         used = int((await self.store._fetchone("SELECT COUNT(*) FROM images WHERE tried_at >= ?", (today,)))[0])
         limit = min(limit, per_day - used)
         if limit <= 0:
             return []
         rows = await self.store._fetchall(
             """
-            SELECT * FROM images WHERE description = '' AND tries < ? AND (tried_at IS NULL OR tried_at < ?)
+            SELECT * FROM images WHERE description = ''
+                AND (tried_at IS NULL OR tried_at < CASE WHEN tries < ? THEN ? ELSE ? END)
             ORDER BY tries, created_at DESC LIMIT ?
             """,
-            (_MAX_TRIES, retry_before, limit),
+            (_MANY_TRIES, retry_before, rare_before, limit),
         )
         return [self._to_picture(row) for row in rows]
 
@@ -203,7 +208,8 @@ class Gallery:
             if recent and rested:
                 continue
             picture = self._to_picture(row)
-            score = random.random() - 2 * recent
+            # model wybiera po opisie, wiec obrazek bez opisu jest wyborem w ciemno
+            score = random.random() - 2 * recent + bool(picture.description)
             if picture.people & wanted:
                 score += 6
             if picture.user_id in wanted or (folded and mentions_name(folded, picture.username)):

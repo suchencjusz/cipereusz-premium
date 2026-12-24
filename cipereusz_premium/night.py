@@ -86,8 +86,10 @@ def split_thought(message: Any) -> tuple[str, str]:
     return thought.replace("<think>", "").strip(), content.strip()
 
 
-def _why(exc: Exception) -> str:
+def _why(exc: Exception, model: str) -> str:
     """Powod bledu do /noc i /status."""
+    if getattr(exc, "status_code", None) == 404:
+        return f"brak modelu, zrób na serwerze: ollama pull {model}"
     if "context size" in str(exc) or "context length" in str(exc):
         return "pytanie nie mieści się w kontekście, ustaw w ollamie OLLAMA_CONTEXT_LENGTH=8192"
     return f"błąd {getattr(exc, 'status_code', None) or type(exc).__name__}"
@@ -118,9 +120,12 @@ class NightModel:
         wake_mac: str = "",
         wake_address: str = "255.255.255.255",
         think: str = "",
+        vision_model: str = "",
     ) -> None:
         self.url = url
         self.model = model
+        # osobny model do opisywania obrazkow na tym samym serwerze; pusty = opisuje chmura
+        self.vision_model = vision_model
         self.hours = hours
         self.clock = clock
         # do tej chwili (czas lokalny) serwer pracuje cala dobe, a pomysly powstaja bez przerwy
@@ -188,9 +193,9 @@ class NightModel:
         except (OSError, ValueError):
             log.warning("noc: wake-on-lan nieudany", exc_info=True)
 
-    async def _create(self, messages: list[dict[str, Any]], max_tokens: int, temperature: float) -> Any:
-        request = {"model": self.model, "messages": messages, "temperature": temperature}
-        if self.think:
+    async def _create(self, model: str, messages: list[dict[str, Any]], max_tokens: int, temperature: float) -> Any:
+        request = {"model": model, "messages": messages, "temperature": temperature}
+        if self.think and model == self.model:
             try:
                 return await self.client.chat.completions.create(
                     **request, max_tokens=max_tokens + THINKING[self.think], reasoning_effort=self.think
@@ -200,20 +205,21 @@ class NightModel:
                     raise
                 log.warning("noc: %s nie umie myslec, pytam bez: %s", self.model, str(exc)[:200])
                 self.think = ""
-        return await self.client.chat.completions.create(**request, max_tokens=max_tokens, **no_thinking(self.model))
+        return await self.client.chat.completions.create(**request, max_tokens=max_tokens, **no_thinking(model))
 
     def _note(self, messages: list[dict[str, Any]], thought: str, answer: str, seconds: float) -> None:
         task = str(messages[0]["content"]).strip().split("\n")[0][:120]
         self.thoughts.append(Thought(self.clock(), task, thought, answer, seconds))
         thoughts_log.info("ZADANIE: %s (%.0fs)\nMYSLI:\n%s\nODPOWIEDZ:\n%s\n%s", task, seconds, thought, answer, "-" * 60)
 
-    async def ask(self, messages: list[dict[str, Any]], max_tokens: int, temperature: float = 0.8) -> str:
+    async def ask(self, messages: list[dict[str, Any]], max_tokens: int, temperature: float = 0.8, *, model: str = "") -> str:
         """Jedno zapytanie naraz; brak odpowiedzi oznacza serwer jako niedostepny na chwile."""
+        model = model or self.model
         async with self._lock:
             started = time.monotonic()
             try:
                 async with asyncio.timeout(TIMEOUT):
-                    response = await self._create(messages, max_tokens, temperature)
+                    response = await self._create(model, messages, max_tokens, temperature)
                 thought, text = split_thought(response.choices[0].message)
                 elapsed = time.monotonic() - started
                 if thought:
@@ -222,16 +228,16 @@ class NightModel:
                     raise ValueError("pusta odpowiedz")
             except Exception as exc:
                 self.failures += 1
-                self.last_reason = _why(exc)
-                # odrzucone pytanie (400) nie znaczy, ze serwer lezy
-                if getattr(exc, "status_code", None) != 400:
+                self.last_reason = _why(exc, model)
+                # odrzucone pytanie albo brak modelu nie znaczy, ze serwer lezy
+                if getattr(exc, "status_code", None) not in (400, 404):
                     self._checked = (time.monotonic(), False)
                 raise
             tokens = int(getattr(getattr(response, "usage", None), "completion_tokens", 0) or 0)
             self.last_speed = tokens / elapsed if tokens and elapsed > 0 else 0.0
             self.answered += 1
             self.last_reason = ""
-            log.info("noc: %s odpowiedzial w %.0fs (%d tokenow, %.1f/s)", self.model, elapsed, tokens, self.last_speed)
+            log.info("noc: %s odpowiedzial w %.0fs (%d tokenow, %.1f/s)", model, elapsed, tokens, self.last_speed)
             return text
 
     def status(self) -> str:

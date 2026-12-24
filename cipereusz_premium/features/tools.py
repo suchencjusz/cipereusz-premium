@@ -83,16 +83,20 @@ class ToolsMixin:
 
         @self.tools.register(
             name="send_image",
-            description="dolacza gif albo obrazek do twojej odpowiedzi, tekst odpowiedzi jest wtedy podpisem",
+            description=(
+                "dolacza obrazek wrzucony kiedys na serwer albo losowy gif do twojej odpowiedzi, "
+                "tekst odpowiedzi jest wtedy podpisem"
+            ),
             trigger=r"\b(?:gif|obraz|zdjec|fotk|foto|mem(?:a|y|em|ow)?\b|wrzuc|wyslij)",
             parameters={
                 "type": "object",
                 "properties": {
                     "source": {
                         "type": "string",
-                        "enum": ["auto", "kranus", "recent", "url"],
-                        "description": "Where to get the image",
+                        "enum": ["archiwum", "kranus", "url"],
+                        "description": "archiwum = obrazki z tego serwera (domyslnie), kranus = losowy gif",
                     },
+                    "topic": {"type": "string", "description": "kto albo co ma byc na obrazku z archiwum"},
                     "url": {"type": "string", "description": "Direct image URL when source=url"},
                 },
                 "additionalProperties": False,
@@ -103,15 +107,20 @@ class ToolsMixin:
             if context is None:
                 return "no_context"
 
-            source = str(args.get("source", "auto")).strip().lower() or "auto"
+            source = str(args.get("source", "")).strip().lower() or "archiwum"
             if source == "url":
                 url = str(args.get("url", "")).strip()
                 if not self._is_image_url(url):
                     return "bad_url"
             else:
-                url = await self._pick_image_url(context.guild_id, source=source)
-                if not url and source == "recent":
-                    url = await self._pick_image_url(context.guild_id, source="kranus")
+                found = None
+                if source != "kranus":
+                    found = await self._archive_file(context.channel, str(args.get("topic", "")))
+                if found is not None:
+                    picture, context.meme = found
+                    context.meme_picture_id = picture.id
+                    return f"ok, doklei sie sam ten obrazek: {picture.about}. teraz napisz krotki podpis"
+                url = await self._pick_image_url()
 
             if not url:
                 return "nie ma zadnego obrazka i nic sie nie wysle, powiedz to wprost"

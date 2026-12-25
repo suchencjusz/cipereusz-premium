@@ -228,6 +228,12 @@ class Gallery:
         )
         return [self._to_picture(row) for row in rows]
 
+    async def by_ids(self, picture_ids: Iterable[int]) -> dict[int, Picture]:
+        """Obrazki o tych numerach; skasowanych nie ma w wyniku."""
+        ids = list(picture_ids)
+        rows = await self.store._fetchall(f"SELECT * FROM images WHERE id IN ({','.join('?' * len(ids))})", ids)
+        return {int(row["id"]): self._to_picture(row) for row in rows}
+
     async def mark_used(self, picture_id: int) -> None:
         async with self.store._lock:
             await self.store._db.execute("UPDATE images SET last_used_at = ? WHERE id = ?", (_now(), picture_id))

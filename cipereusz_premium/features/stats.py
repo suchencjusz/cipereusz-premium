@@ -9,7 +9,7 @@ from typing import Any, Iterable
 
 from ..archive import ArchivedMessage
 from ..text import fold, mentions_name
-from ..words import tokens
+from ..words import is_form, tokens
 from .common import _get_local_tz, _now_local
 
 _TOP_PEOPLE = 10
@@ -22,18 +22,13 @@ def _day(at: float) -> str:
     return f"{datetime.fromtimestamp(at, _get_local_tz()):%d.%m.%Y}"
 
 
-def _is_form(word: str, base: str) -> bool:
-    """Slowo albo jego odmiana; krotkie slowa tylko dokladnie, bo "kot" to nie "kotlet"."""
-    return word == base or (len(base) >= 5 and word.startswith(base[:-1]) and len(word) <= len(base) + 3)
-
-
 def _count_word(messages: Iterable[ArchivedMessage], base: str) -> tuple[Counter[str], Counter[int], ArchivedMessage | None]:
     """Ile razy padla kazda forma, kto ile razy jej uzyl i ostatnia wiadomosc z tym slowem."""
     forms: Counter[str] = Counter()
     people: Counter[int] = Counter()
     last = None
     for message in messages:
-        found = [word for word in tokens(message.content) if _is_form(word, base)]
+        found = [word for word in tokens(message.content) if is_form(word, base)]
         if found:
             forms.update(found)
             people[message.author_id] += len(found)

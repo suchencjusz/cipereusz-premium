@@ -32,6 +32,11 @@ def tokens(text: str) -> list[str]:
     return [_STRETCH_RE.sub(r"\1", word) for word in re.findall(r"[a-z]+", fold(text))]
 
 
+def is_form(word: str, base: str) -> bool:
+    """Slowo albo jego odmiana; krotkie slowa tylko dokladnie, bo "kot" to nie "kotlet"."""
+    return word == base or (len(base) >= 5 and word.startswith(base[:-1]) and len(word) <= len(base) + 3)
+
+
 def is_noise(word: str) -> bool:
     return len(word) < 3 or bool(_LAUGH_RE.fullmatch(word)) or "xd" in word
 

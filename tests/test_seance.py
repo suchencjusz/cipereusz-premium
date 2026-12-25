@@ -169,13 +169,6 @@ class TestBotSeance(unittest.IsolatedAsyncioTestCase):
         await self.bot.archive.add([m for m in chat.rows if not cut <= m.at < cut + 12 * 3600])
         self.assertIn("nikt już nic nie napisał", await self.ask())
 
-    def test_tool_is_offered_only_for_the_ghost(self) -> None:
-        for text, expected in {"wywołaj ducha": True, "co mówi duch czatu": True, "był kiedyś podobny dzień?": True,
-                               "dmuchawa": False, "co tam": False}.items():
-            with self.subTest(text=text):
-                names = {schema["function"]["name"] for schema in self.bot.tools.schemas_for(text)}
-                self.assertEqual("duch" in names, expected)
-
     async def test_silence_after_and_missing_history(self) -> None:
         self.assertIn("duchy milczą", (await self.bot._seance_reply(GUILD, self.channel))["content"])
         chat = Chat()

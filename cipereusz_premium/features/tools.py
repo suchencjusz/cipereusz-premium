@@ -7,7 +7,6 @@ from typing import Any
 from ..memes import ANIMATIONS, DEFAULT_FONT, EFFECTS, FONTS
 from ..reminders import EXAMPLES
 from .common import _EFFECT_LIST, _FONT_LIST, _tool_context
-from .reminders import REMIND_TRIGGER
 
 _ARCHIVE_OFF = "archiwum czatu jest wyłączone, więc nie ma z czego policzyć"
 
@@ -16,8 +15,11 @@ class ToolsMixin:
     def _register_tools(self) -> None:
         @self.tools.register(
             name="ping_target",
-            description="oznacza rozmowce w twojej odpowiedzi, sam tekst i tak musisz napisac",
-            trigger=r"\b(?:oznacz|pingn|pinguj|zawolaj)",
+            description=(
+                "Oznacza rozmówcę od razu. "
+                "Użyj przy: „oznacz mnie”, „zawołaj mnie”. "
+                "Nie do próśb na później."
+            ),
             parameters={
                 "type": "object",
                 "properties": {},
@@ -34,10 +36,10 @@ class ToolsMixin:
         @self.tools.register(
             name="przypomnij",
             description=(
-                "zapisuje przypomnienie: bot sam oznaczy osobe o danej porze albo gdy na kanale glosowym zbierze sie tylu "
-                "ludzi. tylko gdy rozmowca prosi o cos na pozniej"
+                "Zapisuje przypomnienie z pingiem na później albo na chwilę, gdy na głosowym zbierze się tylu ludzi. "
+                "Użyj przy: „za godzinę napisz mi, że obiad”, „krzyknij, jak będą 4 osoby”. "
+                "Nie do pytań o przeszłość."
             ),
-            trigger=REMIND_TRIGGER,
             parameters={
                 "type": "object",
                 "properties": {
@@ -59,8 +61,11 @@ class ToolsMixin:
 
         @self.tools.register(
             name="lista_przypomnien",
-            description="pokazuje zapisane przypomnienia rozmowcy albo kasuje jedno; bez numeru najpierw pokaz liste",
-            trigger=r"\bprzypomnien",
+            description=(
+                "Pokazuje albo kasuje przypomnienia rozmówcy. "
+                "Użyj przy: „co mam ustawione”, „wywal to o obiedzie”. "
+                "Bez numeru najpierw pokaż listę."
+            ),
             parameters={
                 "type": "object",
                 "properties": {"usun": {"type": "integer", "description": "numer do skasowania, tylko gdy rozmowca chce skasowac"}},
@@ -81,14 +86,9 @@ class ToolsMixin:
         @self.tools.register(
             name="statystyki_czatu",
             description=(
-                "statystyki TEGO czatu z archiwum: kto ile pisze, o ktorej godzinie, jak czesto pada slowo. "
-                "pytania o ludzi stad sprawdzaj tutaj, nie w internecie"
-            ),
-            trigger=(
-                r"\b(?:statyst|kto\s+(?:\w+\s+){0,3}(?:pisze|pisal|napisal|spam|gada)|(?:naj)*aktywn"
-                r"|najwiecej\s+(?:\w+\s+){0,2}(?:pisz|spam|gada|wiadomosci)"
-                r"|ile\s+(?:\w+\s+){0,3}(?:pisz|pisal|napisa|wiadomosci|pada|padl)"
-                r"|(?:jak czesto|ile razy)\s+(?:\w+\s+){0,4}(?:pisz|napisa|mowi|uzyw|slow))"
+                "Liczy, kto ile pisze, o której i jak często pada słowo. "
+                "Użyj przy: „kto tu najwięcej nawija”, „o której żyjemy”. "
+                "Pytania o ludzi stąd sprawdzaj tutaj, nie w internecie."
             ),
             parameters={
                 "type": "object",
@@ -119,8 +119,10 @@ class ToolsMixin:
 
         @self.tools.register(
             name="sejsmograf",
-            description="wstrzasy tego czatu z ostatniej doby (nagle wybuchy pisania) i prawdziwe trzesienia ziemi",
-            trigger=r"\b(?:sejsmo|wstrzas|trzesien|epicentr|magnitud)",
+            description=(
+                "Pokazuje nagłe wybuchy pisania z ostatniej doby i prawdziwe trzęsienia ziemi. "
+                "Użyj przy: „trzęsło dzisiaj?”, „kiedy był największy dym”."
+            ),
         )
         async def sejsmograf(_args: dict[str, Any]) -> str:
             context = _tool_context.get()
@@ -132,8 +134,10 @@ class ToolsMixin:
 
         @self.tools.register(
             name="duch",
-            description="duch czatu: dawny dzien najbardziej podobny do dzisiejszego i co wtedy bylo potem",
-            trigger=r"\b(?:duch(?:a|em|owi|u|y|ow)?\b|seans|(?:podobn|dawn)\w* (?:dzien|dni))",
+            description=(
+                "Znajduje dawny dzień czatu podobny do dzisiejszego i mówi, co było potem. "
+                "Użyj przy: „wywołaj ducha”, „był już taki dzień?”."
+            ),
         )
         async def duch(_args: dict[str, Any]) -> str:
             context = _tool_context.get()
@@ -146,10 +150,10 @@ class ToolsMixin:
         @self.tools.register(
             name="send_image",
             description=(
-                "dolacza obrazek wrzucony kiedys na serwer albo losowy gif do twojej odpowiedzi, "
-                "tekst odpowiedzi jest wtedy podpisem"
+                "Wysyła gotowy obrazek z serwera albo losowy gif. "
+                "Użyj przy: „pokaż jakiegoś kota”, „zapodaj coś śmiesznego”. "
+                "Nie do robienia nowych memów."
             ),
-            trigger=r"\b(?:gif|obraz|zdjec|fotk|foto|mem(?:a|y|em|ow)?\b|wrzuc|wyslij)",
             parameters={
                 "type": "object",
                 "properties": {
@@ -193,12 +197,11 @@ class ToolsMixin:
         @self.tools.register(
             name="make_meme",
             description=(
-                "robi mema: twoj tekst na bialym pasku nad wybranym obrazkiem i wysyla go. "
-                "dobierz font do nastroju, a jak chcesz, to animuj albo przysmaz efektem. "
-                "z efektem tekst moze byc pusty, wtedy idzie sam przerobiony obrazek"
+                "Robi mema: twój tekst nad obrazkiem, z animacją albo efektem. "
+                "Użyj przy: „zrób z tego mema”, „przerób to”. "
+                "Font dobierz do nastroju. "
+                "Z efektem tekst może być pusty."
             ),
-            # decyduje _compose, bo potrzebna jest lista obrazkow
-            trigger=r"(?!)",
             parameters={
                 "type": "object",
                 "properties": {

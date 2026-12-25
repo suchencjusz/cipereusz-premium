@@ -208,16 +208,14 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await self.bot._poke(channel, GUILD, 20, "Klakson", "cisza."))
         self.assertEqual(channel.sent, ["<@20> co to ma być"])
 
-    async def test_small_talk_sends_no_tools_and_question_about_past_searches_memory(self) -> None:
+    async def test_question_about_past_searches_memory(self) -> None:
         channel = FakeChannel(5)
         await self.bot.memory.add_lore(GUILD, "dlug", "Filip wisi cipkowi pięćdziesiąt złotych", ["30"])
         entries = await self.bot.memory.search_lore(GUILD, "złotych")
         await self.bot.memory.mark_used(entries, "filip wisi pięćdziesiąt złotych")
-        self.answers = ["no elo", "filip"]
-        await self.bot.on_message(make_message(1, ZENOBI, "siema", channel, mentions=[BOT]))
-        self.assertNotIn("tools", self.requests[0])
-        await self.bot.on_message(make_message(2, ZENOBI, "kto ci wisi te złotych", channel, mentions=[BOT]))
-        self.assertIn("Filip wisi cipkowi", self.requests[1]["messages"][0]["content"])
+        self.answers = ["filip"]
+        await self.bot.on_message(make_message(1, ZENOBI, "kto ci wisi te złotych", channel, mentions=[BOT]))
+        self.assertIn("Filip wisi cipkowi", self.requests[0]["messages"][0]["content"])
 
     async def test_rate_limit_switches_to_fallback_until_it_resets(self) -> None:
         llm = self.bot.llm
@@ -975,7 +973,7 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         await invent(ctx)
         prompt = self.requests[0]["messages"][1]["content"]
         for expected in ("Klakson: wiecznie trąbi", "(Klakson) wisi stówę za karpia", "JUŻ WYMYŚLONE: nic",
-                         "- /sejsmograf: wstrzasy czatu", "statystyki bilarda", "kursy krypto"):
+                         "- /sejsmograf: wstrzasy czatu", "ranking bilarda", "kurs kryptowaluty"):
             self.assertIn(expected, prompt)
         self.assertNotIn("tajne", prompt)
         self.assertNotIn("(admin)", prompt)

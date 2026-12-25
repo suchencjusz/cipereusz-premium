@@ -229,20 +229,16 @@ class ChatMixin:
             guild_id, target_id, target_name, list(mentioned or ()), topic
         )
         system_prompt = "\n\n".join((
-            build_persona(message_text, await self.memory.get_hits(guild_id, limit=2)),
+            build_persona(message_text, await self.memory.get_hits(guild_id, limit=2), abilities=self._abilities()),
             memory_section,
             *await self._haunt_note(guild_id, message_text),
             *await self._slang_note(guild_id),
             "Wiadomości innych mają postać \"nick: tekst\". Ty piszesz sam tekst.",
         ))
-        tools = self.tools.schemas_for(topic) if message_text else []
         pinged = self.user is not None and self.user.id in (mentioned or {})
-        if not pinged:
-            # przypomnienia tylko po oznaczeniu bota, nie z glosowego ani po samym imieniu
-            tools = [schema for schema in tools if schema["function"]["name"] not in REMINDER_TOOLS]
-        elif message_text and self._has_term(message_text) and self.tools.schema("przypomnij") not in tools:
-            # prosba innymi slowami, np. "za godzine napisz mi, ze obiad"
-            tools = [*tools, self.tools.schema("przypomnij")]
+        # mem dochodzi nizej, gdy jest z czego go zrobic, a przypomnienia sa tylko po oznaczeniu bota
+        hidden = {"make_meme"} if pinged else {"make_meme", *REMINDER_TOOLS}
+        tools = self.tools.schemas(without=hidden) if message_text else []
         history = build_history(turns)
 
         context = ToolContext(

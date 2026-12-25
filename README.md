@@ -68,3 +68,11 @@ pip-compile --strip-extras --upgrade --output-file=requirements.txt pyproject.to
 ```bash
 docker compose run --rm cipereusz-premium python -m cipereusz_premium.compare
 ```
+
+## Test wyboru narzedzi
+
+Ok. 30 potocznych zdan na prawdziwym modelu, domyslnie `OPENROUTER_MODEL`. Narzedzi nie uruchamia, tylko sprawdza, ktore model wybral:
+
+```bash
+docker compose run --rm cipereusz-premium python -m cipereusz_premium.tools_bench
+```

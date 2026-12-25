@@ -35,7 +35,11 @@ def _extract_json(text: str) -> dict[str, Any]:
     return json.loads(candidate)
 
 
-_TOOLS_HINT = "Masz narzędzia. Użyj ich zamiast zgadywać fakty, a wynik podaj jak własną wiedzę, bez źródeł. Sam z siebie nie wspominaj o narzędziach."
+TOOLS_HINT = (
+    "Masz narzędzia. Użyj ich zamiast zgadywać fakty, a wynik podaj jak własną wiedzę, bez źródeł. "
+    "Przy zwykłej gadce, obelgach i pytaniach o ciebie samego nie używaj narzędzi. "
+    "Sam z siebie nie wspominaj o narzędziach."
+)
 
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1"
@@ -467,7 +471,7 @@ class GroqService:
         tools: list[dict[str, Any]] | None = None,
     ) -> str:
         if tools:
-            system_prompt = f"{system_prompt}\n\n{_TOOLS_HINT}"
+            system_prompt = f"{system_prompt}\n\n{TOOLS_HINT}"
         messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}, *(history or [])]
         
         if image_data_url is None:

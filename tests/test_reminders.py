@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest import mock
 from zoneinfo import ZoneInfo
 
+from cipereusz_premium.features.reminders import REMINDER_TOOLS
 from cipereusz_premium.reminders import BadWhen, When, parse_when
 
 try:
@@ -309,7 +310,7 @@ class TestReminders(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(listed, "pusto\n⏰ nie masz tu żadnych przypomnień")
 
     async def test_works_only_after_a_ping(self) -> None:
-        for mentioned, expected in (({BOT.id: BOT.display_name}, {"przypomnij"}), ({}, set())):
+        for mentioned, expected in (({BOT.id: BOT.display_name}, REMINDER_TOOLS), ({}, set())):
             generate = mock.AsyncMock(return_value="ok")
             with self.subTest(mentioned=mentioned), mock.patch.object(self.bot.llm, "generate_reply", generate):
                 draft = await self.bot._compose(
@@ -317,7 +318,10 @@ class TestReminders(unittest.IsolatedAsyncioTestCase):
                     message_text="przypomnij mi za 15min", topic="przypomnij mi za 15min", mentioned=mentioned,
                 )
                 offered = {schema["function"]["name"] for schema in generate.call_args.kwargs["tools"]}
-                self.assertEqual(offered, expected)
+                self.assertEqual(offered & REMINDER_TOOLS, expected)
+                # reszta jest zawsze, bez slow kluczowych; mem tylko z obrazkiem
+                self.assertLessEqual({"search_web", "get_weather", "statystyki_czatu", "duch"}, offered)
+                self.assertNotIn("make_meme", offered)
                 self.assertEqual(bool(draft.note), bool(mentioned))
 
     def test_there_are_no_commands(self) -> None:

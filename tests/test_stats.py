@@ -144,21 +144,6 @@ class TestChatTools(unittest.IsolatedAsyncioTestCase):
         self.assertIn("epicentrum kanał prywatny", result)
         self.assertNotIn(str(PRIVATE), result)
 
-    def test_tools_are_offered_for_natural_questions(self) -> None:
-        cases = {
-            "statystyki_czatu": (
-                "kto najwięcej pisze", "kto tu najwięcej spamuje", "o której najwięcej piszemy", "ile wiadomości napisał Klakson",
-                "jak często pada słowo kurwa", "ile razy Klakson napisał xd", "pokaż statystyki serwera", "kto jest najaktywniejszy",
-                "ile razy padło słowo pizza",
-            ),
-            "sejsmograf": ("co tam na sejsmografie", "był dziś jakiś wstrząs?", "gdzie było epicentrum"),
-        }
-        for name, questions in cases.items():
-            for text in (*questions, "co tam kotku", "jaka jest pogoda"):
-                with self.subTest(text=text):
-                    offered = {schema["function"]["name"] for schema in self.bot.tools.schemas_for(text)}
-                    self.assertEqual(name in offered, text in questions)
-
 
 if __name__ == "__main__":
     unittest.main()

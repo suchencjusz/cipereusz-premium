@@ -1,3 +1,4 @@
+import json
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -22,6 +23,7 @@ class TestToolSelection(unittest.TestCase):
             "co tam kotku": set(),
             "ty ciulu": set(),
             "jaka jest pogoda": {"get_weather", "search_web"},
+            "podaj prognozę na jutro": {"get_weather"},
             "zapodaj jakąś ciekaeostkę": {"search_web"},
             "ile stoi bitcoin": {"search_web", "sprawdz_krypto"},
             "sprawdź mnie na filmwebie": {"search_web", "filmweb_ostatnie_filmy"},
@@ -39,12 +41,27 @@ class TestToolResults(unittest.IsolatedAsyncioTestCase):
         with mock.patch("cipereusz_premium.tools._fetch_url", return_value=page) as self.fetch:
             return await create_default_tools().call(name, args)
 
-    async def test_weather_asks_for_plain_metric_text(self) -> None:
-        self.assertEqual(await self.call("get_weather", "Kraków: Mżawka, +4°C\n", location="Kraków"), "Kraków: Mżawka, +4°C")
+    async def test_weather_has_now_and_three_days(self) -> None:
+        def hour(time: str, rain: str) -> dict:
+            return {"time": time, "tempC": "3", "chanceofrain": rain, "chanceofsnow": "0", "weatherDesc": [{"value": "Mist"}]}
+
+        page = json.dumps({
+            "current_condition": [{
+                "temp_C": "4", "FeelsLikeC": "2", "windspeedKmph": "8", "precipMM": "0.0", "lang_pl": [{"value": "Mżawka"}],
+            }],
+            "weather": [
+                {"date": f"2026-12-{day}", "mintempC": "-1", "maxtempC": "5", "hourly": [
+                    hour("0", "99"), hour("900", str(day)), hour("1500", "50"), hour("2100", "60"),
+                ]} for day in (25, 26, 27)
+            ],
+        })
+        result = await self.call("get_weather", page, location="Kraków")
+        self.assertIn("Kraków: teraz Mżawka, 4°C, odczuwalna 2°C", result)
+        self.assertIn("dziś (2026-12-25)", result)
+        self.assertIn("jutro (2026-12-26) od -1 do 5°C: rano Mist 3°C (deszcz 26%, śnieg 0%), po południu", result)
+        self.assertIn("pojutrze (2026-12-27)", result)
         url, agent = self.fetch.call_args.args[0], self.fetch.call_args.kwargs["user_agent"]
         self.assertIn("wttr.in/Krak%C3%B3w?", url)
-        self.assertIn("?m&", url)
-        # przegladarce wttr.in odsyla cala strone
         self.assertNotIn("Mozilla", agent)
 
     async def test_weather_never_returns_page_source(self) -> None:

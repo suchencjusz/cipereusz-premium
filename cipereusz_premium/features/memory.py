@@ -69,6 +69,8 @@ class MemoryMixin:
             elif co == "wszystko" and kto is not None:
                 removed = await self.memory.forget_user(str(kto.id))
                 pictures = await self.gallery.forget_user(str(kto.id)) if self.gallery.is_open else 0
+                if self.gallery.is_open:
+                    await self._forget_in_evolution()
                 archived = await self.archive.forget_user(kto.id) if self.archive.is_open else 0
                 message = (
                     f"skasowane: profil, wspomnienia ({removed}), obrazki ({pictures}) "

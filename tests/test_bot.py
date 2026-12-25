@@ -973,7 +973,7 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         await invent(ctx)
         prompt = self.requests[0]["messages"][1]["content"]
         for expected in ("Klakson: wiecznie trąbi", "(Klakson) wisi stówę za karpia", "JUŻ WYMYŚLONE: nic",
-                         "- /sejsmograf: wstrzasy czatu", "ranking bilarda", "kursy krypto"):
+                         "- /sejsmograf: wstrzasy czatu", "ranking bilarda", "kurs kryptowaluty"):
             self.assertIn(expected, prompt)
         self.assertNotIn("tajne", prompt)
         self.assertNotIn("(admin)", prompt)

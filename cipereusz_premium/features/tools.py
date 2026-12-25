@@ -170,6 +170,22 @@ class ToolsMixin:
             return await self._epidemic_facts(context, str(args.get("slowo") or ""))
 
         @self.tools.register(
+            name="ewolucja",
+            description=(
+                "Mówi, jak idzie ewolucja obrazków: które pokolenie, kto prowadzi w głosach i z czyich obrazków powstał. "
+                "Użyj przy: „jak tam ewolucja”, „który mutant wygrywa”. "
+                "Nowej nie zaczyna, od tego jest komenda /ewolucja."
+            ),
+        )
+        async def ewolucja(_args: dict[str, Any]) -> str:
+            context = _tool_context.get()
+            if context is None or getattr(context.channel, "guild", None) is None:
+                return "to dziala tylko na serwerze"
+            if not self.gallery.is_open:
+                return "archiwum obrazków jest wyłączone"
+            return await self._evolution_facts(context.channel)
+
+        @self.tools.register(
             name="send_image",
             description=(
                 "Wysyła gotowy obrazek z serwera albo losowy gif. "

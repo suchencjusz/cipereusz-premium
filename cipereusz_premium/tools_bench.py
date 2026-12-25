@@ -42,6 +42,8 @@ CASES: dict[str, set[str]] = {
     "kto tu najbardziej nawija": {"statystyki_czatu"},
     "ile razy padło tu słowo piwo": {"statystyki_czatu"},
     "o której godzinie ten czat żyje": {"statystyki_czatu"},
+    "kto pierwszy zaczął tu gadać sztos": {"epidemia"},
+    "skąd się u nas wzięło słowo bambik": {"epidemia"},
     "trzęsło dzisiaj?": {"sejsmograf"},
     "kiedy był dziś największy dym na czacie": {"sejsmograf", "statystyki_czatu"},
     "wywołaj ducha": {"duch"},

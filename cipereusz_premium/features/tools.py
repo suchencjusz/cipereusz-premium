@@ -148,6 +148,28 @@ class ToolsMixin:
             return await self._seance_facts(context.guild_id, context.channel)
 
         @self.tools.register(
+            name="epidemia",
+            description=(
+                "Sprawdza, kto pierwszy użył słowa na czacie i jak przeszło na kolejne osoby i kanały. "
+                "Użyj przy: „kto wymyślił essa”, „od kogo się wzięło to słowo”. "
+                "Nie do pytań, co słowo znaczy ani ile razy padło."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {"slowo": {"type": "string", "description": "jedno slowo"}},
+                "required": ["slowo"],
+                "additionalProperties": False,
+            },
+        )
+        async def epidemia(args: dict[str, Any]) -> str:
+            context = _tool_context.get()
+            if context is None or getattr(context.channel, "guild", None) is None:
+                return "to dziala tylko na serwerze"
+            if not self.archive.is_open:
+                return _ARCHIVE_OFF
+            return await self._epidemic_facts(context, str(args.get("slowo") or ""))
+
+        @self.tools.register(
             name="ewolucja",
             description=(
                 "Mówi, jak idzie ewolucja obrazków: które pokolenie, kto prowadzi w głosach i z czyich obrazków powstał. "

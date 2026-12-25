@@ -11,7 +11,7 @@ import json
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, AsyncIterator, Iterable
 
 import aiosqlite
 
@@ -212,6 +212,25 @@ class Archive:
             (guild_id, since, until if until is not None else 1e18, limit),
         )
         return [ArchivedMessage(*row) for row in rows]
+
+    async def pages(self, guild_id: int, channels: Iterable[int], size: int = 20_000) -> AsyncIterator[list[ArchivedMessage]]:
+        """Cale archiwum podanych kanalow od najstarszej wiadomosci, po kawalku, zeby nie zapchac pamieci."""
+        ids = list(channels)
+        marks = ",".join("?" * len(ids))
+        at, last_id = -1.0, 0
+        while True:
+            rows = await self._fetchall(
+                f"""
+                SELECT * FROM messages WHERE guild_id = ? AND at >= ? AND (at > ? OR id > ?) AND channel_id IN ({marks})
+                ORDER BY at, id LIMIT ?
+                """,
+                (guild_id, at, at, last_id, *ids, size),
+            )
+            if not rows:
+                return
+            page = [ArchivedMessage(*row) for row in rows]
+            yield page
+            at, last_id = page[-1].at, page[-1].id
 
     async def activity(self, guild_id: int, since: float) -> dict[int, tuple[int, int]]:
         """Dla kazdej godziny (sekundy // 3600): ile wiadomosci i od ilu osob."""

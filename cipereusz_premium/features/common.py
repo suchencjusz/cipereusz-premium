@@ -54,6 +54,8 @@ _BUSY_REPLY = "za dużo was naraz i zabrakło mi tchu, zapytaj jeszcze raz za mi
 _ARCHIVE_MAX_BYTES = 25 * 1024 * 1024
 _FONT_LIST = ", ".join(f"{name} ({mood})" for name, (_file, mood) in FONTS.items())
 _EFFECT_LIST = ", ".join(f"{name} ({look})" for name, look in EFFECTS.items())
+# od tego zaczyna sie linia z potwierdzeniem, ktora dokleja kod; historia rozmowy ja pomija
+REMINDER_MARK = "⏰"
 Say = Callable[[str], Awaitable[Any]]
 
 
@@ -75,6 +77,15 @@ class ToolContext:
     # zalacznik do odpowiedzi: mem albo obrazek z archiwum bez zmian
     meme: tuple[bytes, str] | None = None
     meme_picture_id: int = 0
+    # osoby oznaczone w wiadomosci: id -> nick
+    mentioned: dict[int, str] = field(default_factory=dict)
+    # komu juz zapisano przypomnienie w tej odpowiedzi i linie, ktore kod dopisze pod tekstem
+    reminders: set[int] = field(default_factory=set)
+    reminder_lines: list[str] = field(default_factory=list)
+    # model podal osobe, ktorej nie da sie ustalic
+    reminder_failed: bool = False
+    # wiadomosc, w ktorej oznaczono bota; pusta, gdy go nie oznaczono
+    message_text: str = ""
 
 
 # osobny dla kazdego zadania asyncio, wiec dwie rozmowy naraz sie nie mieszaja
@@ -90,6 +101,8 @@ class Draft:
     image_url: str = ""
     lore: list[LoreEntry] = field(default_factory=list)
     meme: tuple[bytes, str] | None = None
+    # osobna linia od kodu, nie od modelu
+    note: str = ""
 
     @property
     def files(self) -> dict[str, Any]:
@@ -102,4 +115,5 @@ class Draft:
     @property
     def content(self) -> str:
         ping = f"<@{self.ping_user_id}>" if self.ping_user_id is not None else ""
-        return " ".join(part for part in (ping, self.text, self.image_url) if part)
+        line = " ".join(part for part in (ping, self.text, self.image_url) if part)
+        return "\n".join(part for part in (line, self.note) if part)

@@ -5,7 +5,9 @@ from __future__ import annotations
 from typing import Any
 
 from ..memes import ANIMATIONS, DEFAULT_FONT, EFFECTS, FONTS
+from ..reminders import EXAMPLES
 from .common import _EFFECT_LIST, _FONT_LIST, _tool_context
+from .reminders import REMIND_TRIGGER
 
 _ARCHIVE_OFF = "archiwum czatu jest wyłączone, więc nie ma z czego policzyć"
 
@@ -28,6 +30,53 @@ class ToolsMixin:
                 return "no_context"
             context.ping_used = True
             return "ok, oznaczenie doklei sie samo, teraz napisz tekst"
+
+        @self.tools.register(
+            name="przypomnij",
+            description=(
+                "zapisuje przypomnienie: bot sam oznaczy osobe o danej porze albo gdy na kanale glosowym zbierze sie tylu "
+                "ludzi. tylko gdy rozmowca prosi o cos na pozniej"
+            ),
+            trigger=REMIND_TRIGGER,
+            parameters={
+                "type": "object",
+                "properties": {
+                    "kiedy": {"type": "string", "description": f"slowa rozmowcy, w formie jak: {EXAMPLES}"},
+                    "kogo": {"type": "string", "description": "nick osoby do oznaczenia, puste = sam rozmowca"},
+                    "co": {"type": "string", "description": "o czym przypomniec, krotko"},
+                },
+                "required": ["kiedy"],
+                "additionalProperties": False,
+            },
+        )
+        async def przypomnij(args: dict[str, Any]) -> str:
+            context = _tool_context.get()
+            if context is None or getattr(context.channel, "guild", None) is None:
+                return "to dziala tylko na serwerze"
+            return await self._reminder_from_chat(
+                context, str(args.get("kogo") or ""), str(args.get("kiedy") or ""), str(args.get("co") or "")
+            )
+
+        @self.tools.register(
+            name="lista_przypomnien",
+            description="pokazuje zapisane przypomnienia rozmowcy albo kasuje jedno; bez numeru najpierw pokaz liste",
+            trigger=r"\bprzypomnien",
+            parameters={
+                "type": "object",
+                "properties": {"usun": {"type": "integer", "description": "numer do skasowania, tylko gdy rozmowca chce skasowac"}},
+                "additionalProperties": False,
+            },
+        )
+        async def lista_przypomnien(args: dict[str, Any]) -> str:
+            context = _tool_context.get()
+            if context is None or getattr(context.channel, "guild", None) is None:
+                return "to dziala tylko na serwerze"
+            try:
+                # modele wpisuja 0 zamiast pominac pole, a numery sa od 1
+                delete_id = int(args.get("usun") or 0) or None
+            except (TypeError, ValueError):
+                return "numer musi byc liczba"
+            return await self._own_reminders(context, delete_id)
 
         @self.tools.register(
             name="statystyki_czatu",

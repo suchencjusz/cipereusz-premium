@@ -81,6 +81,28 @@ def _fetch_url(url: str, timeout: int = 10, user_agent: str = _BROWSER) -> str:
         return response.read().decode("utf-8", errors="ignore")
 
 
+def _weather_text(payload: str) -> str:
+    """Pogoda teraz i prognoza na trzy dni z odpowiedzi wttr.in (format j1)."""
+    def sky(entry: dict[str, Any]) -> str:
+        return (entry.get("lang_pl") or entry["weatherDesc"])[0]["value"].strip()
+
+    data = json.loads(payload)
+    now = data["current_condition"][0]
+    parts = [
+        f"teraz {sky(now)}, {now['temp_C']}°C, odczuwalna {now['FeelsLikeC']}°C, "
+        f"wiatr {now['windspeedKmph']} km/h, opady {now['precipMM']} mm"
+    ]
+    for name, day in zip(("dziś", "jutro", "pojutrze"), data["weather"]):
+        hours = {hour["time"]: hour for hour in day["hourly"]}
+        times = ", ".join(
+            f"{part} {sky(hours[at])} {hours[at]['tempC']}°C "
+            f"(deszcz {hours[at]['chanceofrain']}%, śnieg {hours[at]['chanceofsnow']}%)"
+            for part, at in (("rano", "900"), ("po południu", "1500"), ("wieczorem", "2100"))
+        )
+        parts.append(f"{name} ({day['date']}) od {day['mintempC']} do {day['maxtempC']}°C: {times}")
+    return " | ".join(parts)
+
+
 def _parse_first_table_rows(html_text: str) -> list[list[str]]:
     parser = _TableParser()
     parser.feed(html_text)
@@ -298,8 +320,8 @@ def create_default_tools() -> ToolRegistry:
 
     @registry.register(
         name="get_weather",
-        description="aktualna pogoda",
-        trigger=r"\b(?:pogod|deszcz|pada|snieg|temperatur|stopni|ciepl|zimno|mroz|burz|wieje)",
+        description="pogoda teraz oraz prognoza na dzis, jutro i pojutrze",
+        trigger=r"\b(?:pogod|prognoz|deszcz|pada|snieg|temperatur|stopni|ciepl|zimno|mroz|burz|wieje)",
         parameters={
             "type": "object",
             "properties": {
@@ -311,22 +333,13 @@ def create_default_tools() -> ToolRegistry:
     async def get_weather(args: dict[str, Any]) -> str:
         location = str(args.get("location", "Katowice")).strip() or "Katowice"
 
-        fmt = urllib.parse.quote("%l: %C, %t, odczuwalna %f, wiatr %w, opady %p")
-        url = f"https://wttr.in/{urllib.parse.quote(location)}?m&lang=pl&format={fmt}"
+        url = f"https://wttr.in/{urllib.parse.quote(location)}?format=j1&lang=pl"
 
         try:
-            # przegladarce wttr.in odsyla cala strone, curlowi sam tekst
-            text = await asyncio.to_thread(_fetch_url, url, 10, user_agent="curl/8.5.0")
+            return f"{location}: {_weather_text(await asyncio.to_thread(_fetch_url, url, 10, user_agent='curl/8.5.0'))}"
         except Exception:
+            log.warning("pogoda: wttr.in nie odpowiada albo odeslal cos innego niz dane", exc_info=True)
             return "blad pogody"
-
-        if text.lstrip().startswith("<"):
-            log.warning("pogoda: wttr.in odeslal strone zamiast tekstu")
-            return "blad pogody"
-
-        text = re.sub(r"\s+", " ", text).strip()
-
-        return text[:240]
 
     @registry.register(
         name="sprawdz_krypto",

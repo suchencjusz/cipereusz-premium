@@ -978,7 +978,7 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
             self.assertIn(expected, prompt)
         self.assertNotIn("tajne", prompt)
         self.assertNotIn("(admin)", prompt)
-        sets = prompt.split("ZESTAWY:\n")[1].splitlines()
+        sets = prompt.split("ZESTAWY:\n")[1].split("\n\n")[0].splitlines()
         self.assertEqual(len(sets), 3)
         for column in zip(*(line.split(" | ") for line in sets)):
             self.assertEqual(len({piece.split(": ", 1)[1] for piece in column}), 3)

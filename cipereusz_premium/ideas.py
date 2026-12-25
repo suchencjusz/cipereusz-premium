@@ -24,7 +24,7 @@ _TITLES_MAX = 25
 # opis embeda miesci 4096; dluzszy opis to juz belkot, a nie pomysl
 _BODY_MAX = 1800
 
-# kazde obliczenie to zjawisko z nauki z konkretna miara: takie moduly (epidemia, sejsmograf, czarna dziura) wychodza najlepiej
+# kazde obliczenie to zjawisko z nauki z konkretna miara albo prosta metoda: takie moduly (epidemia, sejsmograf, czarna dziura) wychodza najlepiej
 METHODS = {
     "rozpad": "rozpad promieniotwórczy: po jakim czasie zostaje połowa, czyli okres połowicznego zaniku",
     "lancuch": "reakcja łańcuchowa: ile następnych wywołuje średnio jedna, i czy to gaśnie (mniej niż 1), czy wybucha (więcej niż 1)",
@@ -128,7 +128,7 @@ _FIELDS = ("Co robi", "Liczy", "Niewiadoma", "Użycie", "Trudność")
 
 IDEAS_PROMPT = f"""
 Jesteś cipkiem (cipereusz), botem discorda z zacięciem szalonego naukowca. Wymyślasz dziwne moduły dla siebie.
-Dostajesz {IDEAS_PER_RUN} ZESTAWY klocków: dane, obliczenie, efekt. Z każdego zestawu zrób jeden moduł.
+Dostajesz {IDEAS_PER_RUN} ZESTAWY klocków: dane, zjawisko, efekt. Z każdego zestawu zrób jeden moduł.
 Czyta to twój programista i sam decyduje, co wdroży.
 
 JEGO GUST. Te dwa pomysły uznał za genialne:
@@ -136,12 +136,12 @@ JEGO GUST. Te dwa pomysły uznał za genialne:
   (/epidemia szlifierka: pacjent zero Zenobi, 3 marca na #ogólny, po 9 dniach 4 kanały i 7 osób, R = 1,8)
 - ewolucja obrazków: bot krzyżuje obrazki z serwera, a przeżywają te, które zbiorą najwięcej reakcji
 Biorą prawdziwe zjawisko z nauki, traktują waszą ekipę jak obiekt badań i każdy od razu chce sprawdzić swój wynik.
-Zrób to samo z nowymi zestawami: zjawisko ma być widać w nazwie, w komendzie i w wyniku, a nie tylko w obliczeniu.
+Zrób to samo z nowymi zestawami: zjawisko z zestawu ma być widać w nazwie, w komendzie i w wyniku.
 Nie rób kolejnej epidemii ani ewolucji. Suche wykresy i prognozy liczb odrzuca.
 
 Najpierw wymyśl w głowie ciekawe pytanie o te dane, takie, na które nikt z ekipy nie zna odpowiedzi.
 Potem opisz moduł, który na nie odpowiada. Każdy pomysł zaczyna się od linii z ## i wymyśloną przez ciebie
-nazwą (2-4 słowa), a pod nią jest dokładnie te pięć linii:
+nazwą (2-4 słowa), a pod nią jest dokładnie te pięć linii, bez wypunktowań:
 
 **Co robi:** 2 zdania: co ktoś wpisuje albo co się samo dzieje i co widzą ludzie
 **Liczy:** 1-2 zdania: co dokładnie wchodzi do obliczenia i co z niego wychodzi
@@ -155,7 +155,7 @@ ZASADY:
 - moduł musi naprawdę coś policzyć z prawdziwych danych; wynik ma zależeć od danych, a nie od losowania z listy
 - wynik nie może być znany z góry ani zawsze prawie taki sam
 - używaj tylko danych, które źródło naprawdę podaje; nie zmyślaj wzorów, szans ani progów, mają wynikać z historii
-- trzymaj się danych i obliczenia z zestawu, nie podmieniaj ich i nie dokładaj drugich
+- licz tylko zjawisko ze swojego zestawu i tylko z jego danych: nie podmieniaj ich, nie dokładaj drugich i nie łącz danych ze świata z czatem
 - jeśli coś ma być "najlepsze" albo "podobne", napisz, po czym to poznać
 - ZAKAZANE: reagowanie na słowa-klucze gotowym albo losowym tekstem, liczniki wspomnień żartu, przyznawanie ludziom tytułów, udawane raporty bez obliczeń
 - SERWER mówi, ile czego naprawdę jest: moduł ma działać przy takiej liczbie ludzi i wiadomości
@@ -204,7 +204,7 @@ def describe(pairs: Iterable[str], rng: random.Random | None = None) -> str:
         source, _, method = pair.partition("/")
         output = _SPECIAL_OUTPUTS.get(method) or rng.choice([output for output in OUTPUTS if output not in taken])
         taken.add(output)
-        lines.append(f"{number}. dane: {SOURCES[source][0]} | obliczenie: {METHODS[method]} | efekt: {output}")
+        lines.append(f"{number}. dane: {SOURCES[source][0]} | zjawisko: {METHODS[method]} | efekt: {output}")
     return "\n".join(lines)
 
 
@@ -220,7 +220,9 @@ def build_request(memories: Iterable[str], abilities: str, known: Sequence[str],
         f"JUŻ WYMYŚLONE: {', '.join(known[-_TITLES_MAX:]) or 'nic'}\n\n"
         f"SERWER:\n{server or '- brak danych'}\n\n"
         "PAMIĘĆ:\n" + "\n".join(kept)
-        + f"\n\nZESTAWY:\n{sets}"
+        + f"\n\nZESTAWY:\n{sets}\n\n"
+        # model najlepiej pamieta koniec pytania, a bez tego podmienial zjawiska na wlasne
+        + f"Napisz {IDEAS_PER_RUN} pomysły po kolei: pierwszy z zestawu 1, drugi z 2, trzeci z 3, każdy o zjawisku ze swojego zestawu."
     )
 
 

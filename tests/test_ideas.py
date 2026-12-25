@@ -5,7 +5,9 @@ from cipereusz_premium.ideas import (
     IDEAS_PROMPT,
     MAX_TOKENS,
     METHODS,
+    SERVER_SOURCES,
     SOURCES,
+    WORLD_SOURCES,
     build_request,
     describe,
     drop_repeats,
@@ -58,18 +60,20 @@ class TestPick(unittest.TestCase):
             pairs = pick(history, rng)
             sources = [pair.split("/")[0] for pair in pairs]
             self.assertEqual(len(set(sources)), 3)
+            self.assertEqual(len(set(sources) & set(SERVER_SOURCES)), 2, "wiekszosc pomyslow ma byc o serwerze")
             recent = {pair.split("/")[0] for pair in history[-6:]}
             self.assertFalse(recent & set(sources), "te same dane wrocily po mniej niz trzech wymyslaniach")
             history += pairs
         self.assertEqual({pair.split("/")[0] for pair in history}, set(SOURCES))
 
     def test_every_method_exists_and_is_used(self) -> None:
+        self.assertFalse(set(SERVER_SOURCES) & set(WORLD_SOURCES))
         used = {method for _, methods in SOURCES.values() for method in methods}
         self.assertEqual(used, set(METHODS))
 
     def test_request_fits_in_local_model_context(self) -> None:
         sets = "\n".join(max((describe([f"{source}/{method}"]) for source, (_, methods) in SOURCES.items() for method in methods), key=len) for _ in range(3))
-        request = build_request(["x" * 300] * 50, "", ["n" * 30] * 200, sets)
+        request = build_request(["x" * 300] * 50, "", ["n" * 30] * 200, sets, "x" * 500)
         # ok. 2,5 znaku na token w polskim tekscie; 1000 tokenow na liste umiejetnosci i 1000 na myslenie
         self.assertLess((len(IDEAS_PROMPT) + len(request)) / 2.5 + MAX_TOKENS + 2000, 8192)
 

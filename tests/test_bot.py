@@ -19,6 +19,7 @@ try:
     from groq import RateLimitError
     from PIL import Image
 
+    from cipereusz_premium.archive import ArchivedMessage
     from cipereusz_premium.night import NightModel
     from cipereusz_premium.bot import CipekBot
     from cipereusz_premium.features.chat import _EFFECT_REQUEST_RE, _MEME_REQUEST_RE, _NO_MEME_RE, _wanted_effect
@@ -1001,6 +1002,26 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         await memory.add_ideas(GUILD, [("Klaksonomat", "wyśmiewa klaksona"), ("Ruletka", "losuje")])
         await memory.forget_user("20")
         self.assertEqual([idea[2] for idea in await memory.get_ideas(GUILD)], ["Ruletka"])
+
+    async def test_ideas_know_server_numbers_but_not_private_channels(self) -> None:
+        archive = self.bot.archive
+        await archive.open()
+        self.addAsyncCleanup(archive.close)
+        now = datetime.now(timezone.utc).timestamp()
+        places = {5: ("ogólny", True), 6: ("tajny", False)}
+        await archive.add([
+            ArchivedMessage(number, GUILD, channel, author, "ktos", now - ago, "siema")
+            for number, (channel, author, ago) in enumerate([(5, 1, 60), (5, 2, 90), (6, 3, 30), (5, 1, 400 * 86400)], 1)
+        ])
+        guild = SimpleNamespace(default_role=object(), get_channel=lambda key: SimpleNamespace(
+            name=places[key][0], permissions_for=lambda _role: SimpleNamespace(view_channel=places[key][1])
+        ))
+        with mock.patch.object(self.bot, "get_guild", lambda _id: guild):
+            facts = await self.bot._server_facts(GUILD)
+        self.assertIn("archiwum czatu: 4 wiadomości od ", facts)
+        self.assertIn("ostatnie 30 dni: 3 wiadomości od 3 osób", facts)
+        self.assertIn("#ogólny (2)", facts)
+        self.assertNotIn("tajny", facts)
 
     async def test_export_contains_ideas_as_json(self) -> None:
         memory = self.bot.memory

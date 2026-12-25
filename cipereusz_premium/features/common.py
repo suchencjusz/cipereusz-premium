@@ -82,6 +82,10 @@ class ToolContext:
     # komu juz zapisano przypomnienie w tej odpowiedzi i linie, ktore kod dopisze pod tekstem
     reminders: set[int] = field(default_factory=set)
     reminder_lines: list[str] = field(default_factory=list)
+    # model podal osobe, ktorej nie da sie ustalic
+    reminder_failed: bool = False
+    # wiadomosc, w ktorej oznaczono bota; pusta, gdy go nie oznaczono
+    message_text: str = ""
 
 
 # osobny dla kazdego zadania asyncio, wiec dwie rozmowy naraz sie nie mieszaja

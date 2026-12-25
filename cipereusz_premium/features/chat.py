@@ -240,10 +240,14 @@ class ChatMixin:
         if not pinged:
             # przypomnienia tylko po oznaczeniu bota, nie z glosowego ani po samym imieniu
             tools = [schema for schema in tools if schema["function"]["name"] not in REMINDER_TOOLS]
+        elif message_text and self._has_term(message_text) and self.tools.schema("przypomnij") not in tools:
+            # prosba innymi slowami, np. "za godzine napisz mi, ze obiad"
+            tools = [*tools, self.tools.schema("przypomnij")]
         history = build_history(turns)
 
         context = ToolContext(
-            guild_id=guild_id, channel_id=channel.id, target_user_id=target_id, channel=channel, mentioned=mentioned or {}
+            guild_id=guild_id, channel_id=channel.id, target_user_id=target_id, channel=channel, mentioned=mentioned or {},
+            message_text=message_text if pinged else "",
         )
         folded = fold(message_text)
         refused = bool(_NO_MEME_RE.search(folded))
@@ -315,8 +319,8 @@ class ChatMixin:
                     tools=tools,
                 )
         except _NO_MODEL:
-            # przypomnienie juz jest w bazie (albo skasowane), wiec trzeba je potwierdzic takze bez tekstu modelu
-            if not context.reminder_lines:
+            # przypomnienie zapisze i potwierdzi sam kod, takze bez modelu
+            if not await self._reminders_note(context):
                 raise
             reply = ""
         finally:
@@ -349,7 +353,7 @@ class ChatMixin:
             image_url="" if context.meme is not None else context.image_url,
             lore=lore,
             meme=context.meme,
-            note=self._reminders_note(context, message_text) if pinged else "",
+            note=await self._reminders_note(context),
         )
 
     async def _mark_lore_used(self, draft: Draft) -> None:

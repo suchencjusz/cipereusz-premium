@@ -23,6 +23,7 @@ _WORDS = {
 _NUMBER = r"\d+(?:[.,]\d+)?|" + "|".join(_WORDS)
 _UNITS = {
     "minutes": r"min\w*|m",
+    "quarters": r"kwadrans\w*",
     "hours": r"godz\w*|h",
     "seconds": r"sek\w*|s",
     "days": r"dni|dzien|dnia|dob[aey]|d",
@@ -33,7 +34,7 @@ _UNITS = {
 _AMOUNT = rf"(?:({_NUMBER})\s*)?({'|'.join(_UNITS.values())})(?![a-z])\.?"
 _AMOUNT_RE = re.compile(_AMOUNT)
 _NEXT_AMOUNT_RE = re.compile(rf"\s*(?:,|\bi\b)?\s*{_AMOUNT}")
-_PEOPLE_RE = re.compile(rf"\b({_NUMBER})\s*(?:os(?:ob\w*)?|ludzi\w*|typ\w*|chlop\w*)\b")
+_PEOPLE_RE = re.compile(rf"\b({_NUMBER})\s*(?:os(?:ob\w*)?|ludzi\w*|typ\w*|chlop\w*|graczy|nas)\b|\bnas\s+({_NUMBER})\b(?!\s*(?:{'|'.join(_UNITS.values())})\b)")
 _REPEAT_RE = re.compile(r"\bcodzien|\bco\s+(?:\d+\s*)?(?:min|godz|dzien|dni|tydzien|tyg|miesi|rok)")
 _ISO_RE = re.compile(r"\b(\d{4})-(\d{1,2})-(\d{1,2})(?:t(?=\d))?")
 # "o 18.05" to godzina, a nie 18 maja
@@ -42,7 +43,19 @@ _MONTHS = ("sty", "lut", "mar", "kwi", "maj", "cze", "lip", "sie", "wrz", "paz",
 _NAMED_DATE_RE = re.compile(
     r"\b(\d{1,2})\s+(stycz|lut|mar[zc]|kwie|maj|czerw|lip|sierp|wrze|paz|listop|grud)\w*(?:\s+(\d{4})\b)?"
 )
-_CLOCK_RE = re.compile(r"(?<!\d)(\d{1,2}):(\d{2})(?!\d)|\bo\s+(\d{1,2})(?:\.(\d{2}))?(?![\d:])")
+# "o osiemnastej"; dluzsze najpierw, zeby "dwudziestej" nie zjadlo "dwudziestej pierwszej"
+_HOURS = {
+    **{f"dwudziestej {name}": 21 + index for index, name in enumerate(("pierwszej", "drugiej", "trzeciej"))},
+    **{name: index for index, name in enumerate((
+        "pierwszej", "drugiej", "trzeciej", "czwartej", "piatej", "szostej", "siodmej", "osmej", "dziewiatej", "dziesiatej",
+        "jedenastej", "dwunastej", "trzynastej", "czternastej", "pietnastej", "szesnastej", "siedemnastej", "osiemnastej",
+        "dziewietnastej", "dwudziestej",
+    ), 1)},
+}
+_HOUR_RE = re.compile(rf"\b(?:o|po|na)\s+({'|'.join(_HOURS)})\b(?:\s+(\d{{2}})\b)?")
+_DAYTIME = ((r"rano|z rana", 8), (r"po poludniu|popoludniu", 16), (r"(?:w )?poludnie", 12), (r"wieczor\w*", 20), (r"polnoc\w*", 0))
+_LATE_RE = re.compile(r"\b(?:wieczor\w*|po poludniu|popoludniu)\b")
+_CLOCK_RE = re.compile(r"(?<!\d)(\d{1,2}):(\d{2})(?!\d)|\b(?:o|na(?=\s+\d+(?:\s+(?:o|ze|zeby)\b|$)))\s+(\d{1,2})(?:\.(\d{2}))?(?![\d:])")
 _WEEKDAYS = (r"poniedzial\w+", r"wtor\w+", r"srod\w", r"czwart(?:ek|ku)", r"piat(?:ek|ku)", r"sobot\w", r"niedziel\w")
 
 
@@ -71,7 +84,7 @@ def _add_months(day: datetime, months: int) -> datetime:
 
 def _amounts(text: str) -> tuple[dict[str, float], str] | None:
     """Odstep czasu i reszta tekstu; bez "za" tylko na poczatku i z liczba, np. "15min"."""
-    start = re.search(r"\bza\s+", text)
+    start = re.search(r"\bza\s+(?:(?:jakies|okolo|ok\.?|gdzies)\s+)?", text)
     match = _AMOUNT_RE.match(text, start.end() if start else 0)
     if match is None or (start is None and match[1] is None):
         return None
@@ -89,9 +102,16 @@ def _amounts(text: str) -> tuple[dict[str, float], str] | None:
 
 def _clock(text: str) -> time | None:
     match = _CLOCK_RE.search(text)
-    if match is None:
-        return None
-    return time(int(match[1] or match[3]), int(match[2] or match[4] or 0))
+    if match is not None:
+        hour, minute = int(match[1] or match[3]), int(match[2] or match[4] or 0)
+    else:
+        match = _HOUR_RE.search(text)
+        if match is None:
+            found = [hour for pattern, hour in _DAYTIME if re.search(rf"\b(?:{pattern})\b", text)]
+            return time(found[0]) if found else None
+        hour, minute = _HOURS[match[1]], int(match[2] or 0)
+    # "o 8 wieczorem"
+    return time(hour + 12 if 0 < hour < 12 and _LATE_RE.search(text) else hour, minute)
 
 
 def _after(now: datetime, total: dict[str, float], clock: time | None) -> datetime:
@@ -101,10 +121,11 @@ def _after(now: datetime, total: dict[str, float], clock: time | None) -> dateti
     # dni ida po kalendarzu (ta sama godzina po zmianie czasu), a minuty i godziny naprawde uplywaja
     day = _add_months(now, int(months)) + timedelta(days=total.get("days", 0), weeks=total.get("weeks", 0))
     if clock is not None:
-        if total.keys() & {"seconds", "minutes", "hours"}:
+        if total.keys() & {"seconds", "minutes", "quarters", "hours"}:
             raise BadWhen("podaj albo odstęp, albo godzinę")
         return datetime.combine(day.date(), clock, now.tzinfo)
-    span = timedelta(**{unit: total.get(unit, 0) for unit in ("hours", "minutes", "seconds")})
+    minutes = total.get("minutes", 0) + 15 * total.get("quarters", 0)
+    span = timedelta(hours=total.get("hours", 0), minutes=minutes, seconds=total.get("seconds", 0))
     return (day.astimezone(timezone.utc) + span).astimezone(now.tzinfo)
 
 
@@ -157,7 +178,7 @@ def parse_when(text: str, now: datetime) -> When:
     try:
         match = _PEOPLE_RE.search(text)
         if match is not None:
-            people = _number(match[1])
+            people = _number(match[1] or match[2])
             if people != int(people) or not 1 <= people <= MAX_PEOPLE:
                 raise BadWhen(f"liczba osób musi być od 1 do {MAX_PEOPLE}")
             rest = text[:match.start()] + " " + text[match.end():]

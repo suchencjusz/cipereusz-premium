@@ -60,7 +60,7 @@ class ToolsMixin:
         @self.tools.register(
             name="lista_przypomnien",
             description="pokazuje zapisane przypomnienia rozmowcy albo kasuje jedno; bez numeru najpierw pokaz liste",
-            trigger=r"\bprzypomnie(?:n|c)",
+            trigger=r"\bprzypomnien",
             parameters={
                 "type": "object",
                 "properties": {"usun": {"type": "integer", "description": "numer do skasowania, tylko gdy rozmowca chce skasowac"}},

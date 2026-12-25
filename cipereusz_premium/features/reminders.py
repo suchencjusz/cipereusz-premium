@@ -17,10 +17,18 @@ from .common import REMINDER_MARK, ToolContext, _now, _now_local
 
 log = logging.getLogger(__name__)
 
-REMIND_TRIGGER = r"\b(?:przypomn|przypomin|s?ping(?:n|uj|ow)|oznacz|zawolaj|daj\w* znac|obudz)"
+# razem z czestymi literowkami: przypomij, przypmnij, pszypomnij
+_REMIND_WORD = r"(?:prz?|psz|pz)y?po?m[nij]"
+REMIND_TRIGGER = (
+    rf"\b(?:{_REMIND_WORD}|(?:s|za)?ping(?:n|uj|ow)|oznacz|(?:za)?wolaj|krzykn|szturchn|(?:o|z)?budz|daj\w*(?=.*\bznac\b))"
+)
+_TARGET_RE = re.compile(rf"{REMIND_TRIGGER}\w*\s+(?:znac\s+)?(\S+(?:\s+\S+)?)")
 # pytanie o przeszlosc, a nie prosba na pozniej
-_RECALL_RE = re.compile(r"\bprzypomnij\s+(?:mi\s+|nam\s+)?(?:co|kto|kogo|kiedy|ile|jak|gdzie)\b")
+_RECALL_RE = re.compile(rf"\b{_REMIND_WORD}\w*\s+(?:mi\s+|nam\s+)?(?:co|kto|kogo|kiedy|ile|jak|gdzie)\b")
 REMINDER_TOOLS = frozenset({"przypomnij", "lista_przypomnien"})
+_NOUN = rf"\b{_REMIND_WORD}\w*ien\w*"
+_DELETE_RE = re.compile(rf"\b(?:s?kasuj|usun|anuluj|wywal|odwolaj)\w*\b.*{_NOUN}(?:\s+(?:nr|numer))?\s*#?(\d+)?")
+_LIST_RE = re.compile(rf"\b(?:jakie|pokaz|lista|liste|moje|mam)\b.*{_NOUN}")
 _CHECK_SECONDS = 15
 _MAX_PER_AUTHOR = 25
 _TEXT_MAX_CHARS = 300
@@ -100,6 +108,7 @@ class RemindersMixin:
             names.pop(own_id, None)
             # oznaczeni w tej wiadomosci maja pierwszenstwo przed kims o podobnym nicku
             found = await self._find_authors(mentioned, who) or await self._find_authors(names, who)
+            context.reminder_failed = len(found) != 1
             if not found:
                 return f"nic nie zapisane: nie wiem, kto to {who}, niech rozmowca go oznaczy"
             if len(found) > 1:
@@ -113,25 +122,79 @@ class RemindersMixin:
                 context.guild_id, context.channel_id, context.target_user_id, user_id, when, text
             )
         except BadWhen as exc:
+            # model przekrecil termin, ale w samej wiadomosci moze byc zrozumialy
+            if when != self._request_first(context.message_text) and self._asks_to_remind(context.message_text):
+                return await self._reminder_from_chat(context, who, self._request_first(context.message_text), text)
             return f"nic nie zapisane: {exc}"
         # sam nick: oznaczenie juz teraz by te osobe zawolalo
         context.reminders.add(user_id)
+        context.reminder_failed = False
         context.reminder_lines.append(f"{name} dostanie ping {_when(reminder)}" if name else f"dostaniesz ping {_when(reminder)}")
         return "ok, zapisane, termin doklei sie sam, teraz napisz krotki tekst bez daty"
 
     @staticmethod
-    def _reminders_note(context: ToolContext, message_text: str) -> str:
-        """Linia pod odpowiedzia: co sie zapisalo, a gdy model tylko obiecal, to ze nic."""
-        if context.reminder_lines:
-            return "\n".join(f"{REMINDER_MARK} {note}" for note in context.reminder_lines)
-        folded = fold(message_text)
-        if not re.search(REMIND_TRIGGER, folded) or _RECALL_RE.search(folded):
-            return ""
+    def _request_first(text: str) -> str:
+        """Prosba przed reszta: w "jutro o 18 bilard, przypomnij mi o 17:30" liczy sie 17:30, ale jutro."""
+        folded = fold(text)
+        match = re.search(REMIND_TRIGGER, folded)
+        return text if match is None else f"{folded[match.start():]} {folded[:match.start()]}"
+
+    def _has_term(self, text: str) -> bool:
         try:
-            parse_when(message_text, _now_local())
+            parse_when(self._request_first(text), _now_local())
         except BadWhen:
+            return False
+        return True
+
+    def _asks_to_remind(self, text: str) -> bool:
+        """Prosba na pozniej z terminem, ktory kod sam rozumie."""
+        folded = fold(text)
+        return bool(re.search(REMIND_TRIGGER, folded)) and not _RECALL_RE.search(folded) and self._has_term(text)
+
+    async def _reminders_note(self, context: ToolContext) -> str:
+        """Linie pod odpowiedzia. Gdy model nie uzyl narzedzia, prosbe zapisuje tu sam kod."""
+        text = context.message_text
+        folded = fold(text)
+        delete = _DELETE_RE.search(folded)
+        if context.reminder_lines:
+            pass
+        elif delete is not None:
+            await self._own_reminders(context, int(delete[1]) if delete[1] else None)
+            if not delete[1] or not context.reminder_lines:
+                await self._own_reminders(context, None)
+                context.reminder_lines.append("kasuję po numerze, np. skasuj przypomnienie 1")
+        elif _LIST_RE.search(folded):
+            await self._own_reminders(context, None)
+        elif self._asks_to_remind(text):
+            problem = "nie wiem, kogo oznaczyć, oznacz tę osobę w wiadomości"
+            if not context.reminder_failed:
+                own_name = f"@{self.user.display_name}" if self.user is not None else ""
+                about = " ".join(text.replace(own_name, "").split())
+                result = await self._reminder_from_chat(
+                    context, await self._reminder_target(context), self._request_first(text), about
+                )
+                problem = result.removeprefix("nic nie zapisane: ")
+            if not context.reminder_lines:
+                return f"{REMINDER_MARK} nic nie zapisałem: {problem}"
+        return "\n".join(f"{REMINDER_MARK} {line}" for line in context.reminder_lines)
+
+    async def _reminder_target(self, context: ToolContext) -> str:
+        """Nick stojacy zaraz po prosbie ("spinguj @Ala"); nikt znany to sam rozmowca."""
+        match = _TARGET_RE.search(fold(context.message_text))
+        if match is None:
             return ""
-        return f"{REMINDER_MARK} nic nie zapisałem, poproś jeszcze raz, np. przypomnij mi za 15min o praniu"
+        rest = match[1].lstrip("@")
+        own_id = self.user.id if self.user is not None else 0
+        for user_id, name in context.mentioned.items():
+            if user_id != own_id and fold(name).split()[:1] == rest.split()[:1]:
+                return name
+        word = rest.split()[0]
+        if len(word) < 3 or word in _ME:
+            return ""
+        names = await self._known_names(context.guild_id)
+        names.pop(own_id, None)
+        found = await self._find_authors(names, word)
+        return names[next(iter(found))] if len(found) == 1 else ""
 
     @tasks.loop(seconds=_CHECK_SECONDS)
     async def reminders_watchdog(self) -> None:

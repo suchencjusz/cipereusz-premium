@@ -56,13 +56,20 @@ class TestParseWhen(unittest.TestCase):
             "2026-12-30 18:00": (2026, 12, 30, 18, 0),
             "2026-12-30T18:00": (2026, 12, 30, 18, 0),
             "spinguj @Klakson za 15 min o kebabie": (2026, 12, 25, 12, 15),
+            "za kwadrans": (2026, 12, 25, 12, 15),
+            "za jakieś 20 min": (2026, 12, 25, 12, 20),
+            "o osiemnastej": (2026, 12, 25, 18, 0),
+            "jutro o dwudziestej pierwszej 30": (2026, 12, 26, 21, 30),
+            "o 8 wieczorem": (2026, 12, 25, 20, 0),
+            "jutro rano": (2026, 12, 26, 8, 0),
+            "5 stycznia na 16": (2027, 1, 5, 16, 0),
         }
         for text, expected in cases.items():
             with self.subTest(text=text):
                 self.assertEqual(parse_when(text, NOW), When(at=datetime(*expected, tzinfo=WARSAW)))
 
     def test_people(self) -> None:
-        for text, people in {"4 osoby": 4, "kiedy na kanale są 4 osoby": 4, "jak będzie pięć osób": 5, "10 ludzi": 10}.items():
+        for text, people in {"4 osoby": 4, "kiedy na kanale są 4 osoby": 4, "jak będzie pięć osób": 5, "10 ludzi": 10, "jak będzie nas 5": 5}.items():
             with self.subTest(text=text):
                 self.assertEqual(parse_when(text, NOW), When(people=people))
 
@@ -231,9 +238,37 @@ class TestReminders(unittest.IsolatedAsyncioTestCase):
         self.assertIn("nic nie zapisałem", reply)
         self.assertEqual(await self.left(), 0)
 
-    async def test_empty_promise_is_corrected(self) -> None:
-        self.assertIn("nic nie zapisałem", await self.chat("przypomnij mi za 15min o praniu", "jasne przypomnę"))
-        self.assertEqual(await self.chat("przypomnij co mówił Klakson w piątek", "nie wiem"), "nie wiem")
+    async def test_empty_promise_is_kept_by_the_code(self) -> None:
+        cases = (
+            ("ej przypomij mi za 15min o praniu", (BOT,), 10, None),
+            ("za pół godziny pingnij @Klakson że gramy", (BOT, KLAKSON), 20, None),
+            ("jak będą 4 osoby na głosowym to mnie zawołaj", (BOT,), 10, 4),
+            ("przypomnij mi żebym za 15 min napisał do @Klakson", (BOT, KLAKSON), 10, None),
+            ("przypomnij Klaksonowi za 15min", (BOT,), 20, None),
+        )
+        self.bot.recent_participants[GUILD].append(("20", "Klakson"))
+        for text, mentions, user_id, people in cases:
+            with self.subTest(text=text):
+                reply = await self.chat(f"@{BOT.display_name} {text}", "jasne", mentions=mentions)
+                saved, = await self.bot.memory.get_reminders(GUILD)
+                self.assertEqual((saved.user_id, saved.people, saved.text), (user_id, people, text))
+                self.assertIn("ping", reply)
+                await self.bot.memory.delete_reminder(saved.id)
+
+    async def test_request_wins_over_the_event_time(self) -> None:
+        await self.chat("jutro o 18 bilard, przypomnij mi o 17:30", "jasne")
+        due = datetime.fromtimestamp((await self.bot.memory.get_reminders(GUILD))[0].due_at, WARSAW)
+        self.assertEqual((due.hour, due.minute, due.date() - datetime.now(WARSAW).date()), (17, 30, timedelta(days=1)))
+
+    async def test_model_garbles_the_term(self) -> None:
+        await self.chat("przypomnij mi za 15min", ("przypomnij", '{"kiedy":"niedługo"}'), "jasne")
+        self.assertEqual(await self.left(), 1)
+
+    async def test_ordinary_talk_saves_nothing(self) -> None:
+        for text in ("przypomnij co mówił Klakson w piątek", "przypominasz mi wujka", "jutro o 18 gramy", "były wczoraj 4 osoby"):
+            with self.subTest(text=text):
+                self.assertEqual(await self.chat(text, "nie wiem"), "nie wiem")
+        self.assertEqual(await self.left(), 0)
 
     async def test_saved_reminder_is_confirmed_even_when_the_model_dies(self) -> None:
         async def reply(**_kwargs):
@@ -251,11 +286,21 @@ class TestReminders(unittest.IsolatedAsyncioTestCase):
         listed = await self.chat("jakie mam przypomnienia", ("lista_przypomnien", "{}"), "masz")
         self.assertRegex(listed, r"^masz\n⏰ nr 1: ktoś, <t:\d+:f> \(<t:\d+:R>\), herbata$")
         refused = await self.chat("skasuj przypomnienie 2", ("lista_przypomnien", '{"usun":2}'), "nie twoje")
-        self.assertEqual((refused, await self.left()), ("nie twoje", 2))
+        self.assertNotIn("skasowane", refused)
+        self.assertEqual(await self.left(), 2)
         deleted = await self.chat(
             "skasuj przypomnienie o herbacie", ("lista_przypomnien", "{}"), ("lista_przypomnien", '{"usun":1}'), "poszło",
         )
         self.assertEqual((deleted, await self.left()), ("poszło\n⏰ skasowane przypomnienie nr 1", 1))
+
+    async def test_list_and_delete_when_the_model_only_talks(self) -> None:
+        await self.add()
+        self.assertIn("⏰ nr 1: ", await self.chat("pokaż moje przypomnienia", "no masz"))
+        self.assertIn("kasuję po numerze", await self.chat("usuń przypomnienie o herbacie", "spoko"))
+        self.assertIn("⏰ nr 1: ", await self.chat("usuń przypomnienie 7", "spoko"))
+        self.assertEqual(await self.left(), 1)
+        self.assertEqual(await self.chat("usuń przypomnienie 1", "spoko"), "spoko\n⏰ skasowane przypomnienie nr 1")
+        self.assertEqual(await self.left(), 0)
 
     async def test_list_hides_reminders_from_private_channels(self) -> None:
         await self.add(channel=6, text="tajne")

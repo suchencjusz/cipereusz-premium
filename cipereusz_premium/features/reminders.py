@@ -8,10 +8,10 @@ from datetime import datetime
 from typing import Any
 
 import discord
-from discord.ext import bridge, tasks
+from discord.ext import tasks
 
 from ..memory import Reminder
-from ..reminders import EXAMPLES, BadWhen, parse_when
+from ..reminders import BadWhen, parse_when
 from ..text import drop_raw_mentions, fold, truncate_words
 from .common import REMINDER_MARK, ToolContext, _now, _now_local
 
@@ -20,11 +20,13 @@ log = logging.getLogger(__name__)
 REMIND_TRIGGER = r"\b(?:przypomn|przypomin|s?ping(?:n|uj|ow)|oznacz|zawolaj|daj\w* znac|obudz)"
 # pytanie o przeszlosc, a nie prosba na pozniej
 _RECALL_RE = re.compile(r"\bprzypomnij\s+(?:mi\s+|nam\s+)?(?:co|kto|kogo|kiedy|ile|jak|gdzie)\b")
+REMINDER_TOOLS = frozenset({"przypomnij", "lista_przypomnien"})
 _CHECK_SECONDS = 15
 _MAX_PER_AUTHOR = 25
 _TEXT_MAX_CHARS = 300
 # po takim opoznieniu (bot byl wylaczony) pisze, na kiedy to bylo
 _LATE_SECONDS = 300
+_LIST_MAX = 8
 _ME = frozenset({"", "ja", "mnie", "mi", "siebie", "sobie", "rozmowca", "autor"})
 
 
@@ -40,80 +42,58 @@ def _when(reminder: Reminder) -> str:
 
 
 class RemindersMixin:
-    def _register_reminders_commands(self) -> None:
-        @self.bridge_command(name="przypomnij")
-        @bridge.bridge_option("kiedy", str, description=EXAMPLES)
-        @bridge.bridge_option("co", str, required=False, default="", description="o czym przypomnieć")
-        @bridge.bridge_option("kogo", discord.User, required=False, default=None, description="kogo oznaczyć (domyślnie ciebie)")
-        async def przypomnij(ctx: bridge.BridgeContext, kiedy: str, co: str = "", kogo: discord.User = None) -> None:
-            """oznacza kogos o danej porze albo gdy na glosowym zbierze sie tylu ludzi"""
-            if ctx.guild is None:
-                await ctx.respond("to dziala tylko na serwerze", ephemeral=True)
-                return
-            target = kogo or ctx.author
-            if target.bot:
-                await ctx.respond("botom nie przypominam", ephemeral=True)
-                return
-            try:
-                reminder = await self._add_reminder(ctx.guild.id, ctx.channel.id, ctx.author.id, target.id, kiedy, co)
-            except BadWhen as exc:
-                await ctx.respond(str(exc), ephemeral=True)
-                return
-            about = f": {reminder.text}" if reminder.text else ""
-            await ctx.respond(
-                f"{REMINDER_MARK} {target.mention} dostanie ping {_when(reminder)}{about}", allowed_mentions=discord.AllowedMentions.none()
-            )
-
-        @self.bridge_command(name="przypomnienia")
-        @bridge.bridge_option("usun", int, required=False, default=None, description="numer przypomnienia do skasowania")
-        async def przypomnienia(ctx: bridge.BridgeContext, usun: int = None) -> None:
-            """lista przypomnien od ciebie i dla ciebie, tu tez je kasujesz"""
-            if ctx.guild is None:
-                await ctx.respond("to dziala tylko na serwerze", ephemeral=True)
-                return
-            if await self._needs_slash(ctx, "przypomnienia"):
-                return
-            own = [
-                reminder for reminder in await self.memory.get_reminders(ctx.guild.id)
-                if ctx.author.id in (reminder.author_id, reminder.user_id)
-            ]
-            if usun is not None:
-                found = any(reminder.id == usun for reminder in own)
-                if found:
-                    await self.memory.delete_reminder(usun)
-                await ctx.respond("skasowane" if found else "nie masz takiego przypomnienia", ephemeral=True)
-                return
-            lines = [
-                f"**{reminder.id}.** <@{reminder.user_id}> {_when(reminder)} {truncate_words(reminder.text, 60)}".strip()
-                for reminder in own
-            ]
-            # opis embeda miesci 4096 znakow
-            shown = lines[:25]
-            embed = discord.Embed(title="⏰ przypomnienia", description="\n".join(shown) or "pusto", color=discord.Color.dark_teal())
-            if lines:
-                more = f"i jeszcze {len(lines) - len(shown)}. " if len(lines) > len(shown) else ""
-                embed.set_footer(text=f"{more}kasujesz przez /przypomnienia usun:<numer>")
-            await ctx.respond(embed=embed, ephemeral=True)
-
     async def _add_reminder(
         self, guild_id: int, channel_id: int, author_id: int, user_id: int, when: str, text: str
     ) -> Reminder:
         """BadWhen, gdy nie da sie zapisac; jego tresc jest dla rozmowcy."""
         parsed = parse_when(when, _now_local())
         if sum(old.author_id == author_id for old in await self.memory.get_reminders(guild_id)) >= _MAX_PER_AUTHOR:
-            raise BadWhen(f"masz już {_MAX_PER_AUTHOR} przypomnień, skasuj coś w /przypomnienia")
+            raise BadWhen(f"masz już {_MAX_PER_AUTHOR} przypomnień, najpierw jakieś skasuj")
         return await self.memory.add_reminder(
             guild_id, channel_id, author_id, user_id,
             truncate_words(drop_raw_mentions(text), _TEXT_MAX_CHARS),
             parsed.at.timestamp() if parsed.at is not None else None, parsed.people,
         )
 
+    async def _known_names(self, guild_id: int) -> dict[int, str]:
+        names = await self.archive.author_names(guild_id) if self.archive.is_open else {}
+        return names | {int(uid): name for uid, name in self.recent_participants[guild_id]}
+
+    async def _own_reminders(self, context: ToolContext, delete_id: int | None) -> str:
+        """Lista przypomnien od rozmowcy i dla niego albo kasowanie jednego z nich."""
+        own = [
+            reminder for reminder in await self.memory.get_reminders(context.guild_id)
+            if context.target_user_id in (reminder.author_id, reminder.user_id)
+            and self._can_show_from(reminder.channel_id, context.channel)
+        ]
+        if delete_id is not None:
+            if all(reminder.id != delete_id for reminder in own):
+                return f"nic nie skasowane, rozmowca nie ma tu przypomnienia nr {delete_id}"
+            await self.memory.delete_reminder(delete_id)
+            # lista sprzed kasowania bylaby juz nieprawdziwa
+            context.reminder_lines = [line for line in context.reminder_lines if line.startswith("skasowane")]
+            context.reminder_lines.append(f"skasowane przypomnienie nr {delete_id}")
+            return "ok, skasowane, teraz napisz krotki tekst"
+        if not own:
+            context.reminder_lines = ["nie masz tu żadnych przypomnień"]
+            return "rozmowca nie ma tu zadnych przypomnien"
+        names = await self._known_names(context.guild_id)
+        lines = []
+        for reminder in own[:_LIST_MAX]:
+            mine = reminder.user_id == context.target_user_id
+            who = "ty" if mine else discord.utils.escape_markdown(names.get(reminder.user_id, "ktoś"))
+            about = discord.utils.escape_mentions(truncate_words(reminder.text, 60))
+            lines.append(f"nr {reminder.id}: {who}, {_when(reminder)}{f', {about}' if about else ''}")
+        if len(own) > _LIST_MAX:
+            lines.append(f"i jeszcze {len(own) - _LIST_MAX}")
+        context.reminder_lines = lines
+        return "lista doklei sie sama, nie przepisuj jej, napisz jedno krotkie zdanie. " + " | ".join(lines)
+
     async def _reminder_from_chat(self, context: ToolContext, who: str, when: str, text: str) -> str:
         """Dla narzedzia modelu. Potwierdzenie z data dokleja kod, zeby bylo prawdziwe."""
         user_id, name = context.target_user_id, ""
         if fold(who).strip(" @") not in _ME:
-            names = await self.archive.author_names(context.guild_id) if self.archive.is_open else {}
-            names |= {int(uid): name for uid, name in self.recent_participants[context.guild_id]}
+            names = await self._known_names(context.guild_id)
             own_id = self.user.id if self.user is not None else 0
             mentioned = {uid: nick for uid, nick in context.mentioned.items() if uid != own_id}
             names |= mentioned
@@ -135,14 +115,15 @@ class RemindersMixin:
         except BadWhen as exc:
             return f"nic nie zapisane: {exc}"
         # sam nick: oznaczenie juz teraz by te osobe zawolalo
-        context.reminders[user_id] = f"{name} dostanie ping {_when(reminder)}" if name else f"dostaniesz ping {_when(reminder)}"
+        context.reminders.add(user_id)
+        context.reminder_lines.append(f"{name} dostanie ping {_when(reminder)}" if name else f"dostaniesz ping {_when(reminder)}")
         return "ok, zapisane, termin doklei sie sam, teraz napisz krotki tekst bez daty"
 
     @staticmethod
     def _reminders_note(context: ToolContext, message_text: str) -> str:
         """Linia pod odpowiedzia: co sie zapisalo, a gdy model tylko obiecal, to ze nic."""
-        if context.reminders:
-            return "\n".join(f"{REMINDER_MARK} {note}" for note in context.reminders.values())
+        if context.reminder_lines:
+            return "\n".join(f"{REMINDER_MARK} {note}" for note in context.reminder_lines)
         folded = fold(message_text)
         if not re.search(REMIND_TRIGGER, folded) or _RECALL_RE.search(folded):
             return ""
@@ -150,7 +131,7 @@ class RemindersMixin:
             parse_when(message_text, _now_local())
         except BadWhen:
             return ""
-        return f"{REMINDER_MARK} nic nie zapisałem, najpewniej zadziała /przypomnij"
+        return f"{REMINDER_MARK} nic nie zapisałem, poproś jeszcze raz, np. przypomnij mi za 15min o praniu"
 
     @tasks.loop(seconds=_CHECK_SECONDS)
     async def reminders_watchdog(self) -> None:

@@ -58,6 +58,27 @@ class ToolsMixin:
             )
 
         @self.tools.register(
+            name="lista_przypomnien",
+            description="pokazuje zapisane przypomnienia rozmowcy albo kasuje jedno; bez numeru najpierw pokaz liste",
+            trigger=r"\bprzypomnie(?:n|c)",
+            parameters={
+                "type": "object",
+                "properties": {"usun": {"type": "integer", "description": "numer do skasowania, tylko gdy rozmowca chce skasowac"}},
+                "additionalProperties": False,
+            },
+        )
+        async def lista_przypomnien(args: dict[str, Any]) -> str:
+            context = _tool_context.get()
+            if context is None or getattr(context.channel, "guild", None) is None:
+                return "to dziala tylko na serwerze"
+            try:
+                # modele wpisuja 0 zamiast pominac pole, a numery sa od 1
+                delete_id = int(args.get("usun") or 0) or None
+            except (TypeError, ValueError):
+                return "numer musi byc liczba"
+            return await self._own_reminders(context, delete_id)
+
+        @self.tools.register(
             name="statystyki_czatu",
             description=(
                 "statystyki TEGO czatu z archiwum: kto ile pisze, o ktorej godzinie, jak czesto pada slowo. "

@@ -26,6 +26,7 @@ from .common import (
     _is_image_attachment,
     _tool_context,
 )
+from .reminders import REMINDER_TOOLS
 
 log = logging.getLogger(__name__)
 
@@ -235,6 +236,10 @@ class ChatMixin:
             "Wiadomości innych mają postać \"nick: tekst\". Ty piszesz sam tekst.",
         ))
         tools = self.tools.schemas_for(topic) if message_text else []
+        pinged = self.user is not None and self.user.id in (mentioned or {})
+        if not pinged:
+            # przypomnienia tylko po oznaczeniu bota, nie z glosowego ani po samym imieniu
+            tools = [schema for schema in tools if schema["function"]["name"] not in REMINDER_TOOLS]
         history = build_history(turns)
 
         context = ToolContext(
@@ -310,8 +315,8 @@ class ChatMixin:
                     tools=tools,
                 )
         except _NO_MODEL:
-            # przypomnienie juz jest w bazie, wiec trzeba je potwierdzic takze bez tekstu modelu
-            if not context.reminders:
+            # przypomnienie juz jest w bazie (albo skasowane), wiec trzeba je potwierdzic takze bez tekstu modelu
+            if not context.reminder_lines:
                 raise
             reply = ""
         finally:
@@ -344,7 +349,7 @@ class ChatMixin:
             image_url="" if context.meme is not None else context.image_url,
             lore=lore,
             meme=context.meme,
-            note=self._reminders_note(context, message_text),
+            note=self._reminders_note(context, message_text) if pinged else "",
         )
 
     async def _mark_lore_used(self, draft: Draft) -> None:

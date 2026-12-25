@@ -245,12 +245,39 @@ class TestReminders(unittest.IsolatedAsyncioTestCase):
         self.assertRegex(sent, r"^⏰ dostaniesz ping")
         self.assertNotIn(_BUSY_REPLY, sent)
 
-    def test_help_fits_in_discord_limits(self) -> None:
-        from cipereusz_premium.features.status import _HELP_GROUPS
+    async def test_list_and_delete_in_chat(self) -> None:
+        await self.add()
+        await self.bot._add_reminder(GUILD, 5, 77, 78, "4 osoby", "cudze")
+        listed = await self.chat("jakie mam przypomnienia", ("lista_przypomnien", "{}"), "masz")
+        self.assertRegex(listed, r"^masz\n⏰ nr 1: ktoś, <t:\d+:f> \(<t:\d+:R>\), herbata$")
+        refused = await self.chat("skasuj przypomnienie 2", ("lista_przypomnien", '{"usun":2}'), "nie twoje")
+        self.assertEqual((refused, await self.left()), ("nie twoje", 2))
+        deleted = await self.chat(
+            "skasuj przypomnienie o herbacie", ("lista_przypomnien", "{}"), ("lista_przypomnien", '{"usun":1}'), "poszło",
+        )
+        self.assertEqual((deleted, await self.left()), ("poszło\n⏰ skasowane przypomnienie nr 1", 1))
 
-        for group, names in _HELP_GROUPS:
-            text = "\n".join(f"**/{name}** {self.bot.get_command(name).help}" for name in names)
-            self.assertLessEqual(len(text), 1024, group)
+    async def test_list_hides_reminders_from_private_channels(self) -> None:
+        await self.add(channel=6, text="tajne")
+        with mock.patch.object(self.bot, "_can_show_from", side_effect=lambda source, channel: source == channel.id):
+            listed = await self.chat("jakie mam przypomnienia", ("lista_przypomnien", "{}"), "pusto")
+        self.assertEqual(listed, "pusto\n⏰ nie masz tu żadnych przypomnień")
+
+    async def test_works_only_after_a_ping(self) -> None:
+        for mentioned, expected in (({BOT.id: BOT.display_name}, {"przypomnij"}), ({}, set())):
+            generate = mock.AsyncMock(return_value="ok")
+            with self.subTest(mentioned=mentioned), mock.patch.object(self.bot.llm, "generate_reply", generate):
+                draft = await self.bot._compose(
+                    self.channel, GUILD, target_id=10, target_name="Zenobi", prompt="x",
+                    message_text="przypomnij mi za 15min", topic="przypomnij mi za 15min", mentioned=mentioned,
+                )
+                offered = {schema["function"]["name"] for schema in generate.call_args.kwargs["tools"]}
+                self.assertEqual(offered, expected)
+                self.assertEqual(bool(draft.note), bool(mentioned))
+
+    def test_there_are_no_commands(self) -> None:
+        names = {command.name for command in [*self.bot.commands, *self.bot.pending_application_commands]}
+        self.assertFalse([name for name in names if name.startswith("przypom")])
 
 
 if __name__ == "__main__":

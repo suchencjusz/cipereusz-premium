@@ -79,8 +79,9 @@ class ToolContext:
     meme_picture_id: int = 0
     # osoby oznaczone w wiadomosci: id -> nick
     mentioned: dict[int, str] = field(default_factory=dict)
-    # zapisane w tej odpowiedzi: id osoby -> potwierdzenie
-    reminders: dict[int, str] = field(default_factory=dict)
+    # komu juz zapisano przypomnienie w tej odpowiedzi i linie, ktore kod dopisze pod tekstem
+    reminders: set[int] = field(default_factory=set)
+    reminder_lines: list[str] = field(default_factory=list)
 
 
 # osobny dla kazdego zadania asyncio, wiec dwie rozmowy naraz sie nie mieszaja

@@ -202,7 +202,6 @@ class CipekBot(
         self._register_memes_commands()
         self._register_anomaly_commands()
         self._register_report_commands()
-        self._register_reminders_commands()
 
     async def setup_hook(self) -> None:
         # UWAGA: py-cord (w odroznieniu od discord.py 2.0+) najwyrazniej NIE

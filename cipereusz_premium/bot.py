@@ -36,6 +36,7 @@ from .features.archive import ArchiveMixin
 from .features.chat import ChatMixin
 from .features.cosmos import CosmosMixin
 from .features.double import DoubleMixin
+from .features.evolution import EvolutionMixin
 from .features.ideas import IdeasMixin
 from .features.images import ImagesMixin
 from .features.memes import MemesMixin
@@ -79,6 +80,7 @@ class CipekBot(
     ImagesMixin,
     MemesMixin,
     AnomalyMixin,
+    EvolutionMixin,
     PingsMixin,
     RemindersMixin,
     ReportMixin,
@@ -155,6 +157,7 @@ class CipekBot(
         self.voice_sessions: dict[int, VoiceSession] = {}
         self._ideas_lock = asyncio.Lock()
         self._double_lock = asyncio.Lock()
+        self._evolution_lock = asyncio.Lock()
         self.jobs = Jobs()
         self._started_at = time.time()
         self._radio_on: set[int] = set()
@@ -198,6 +201,7 @@ class CipekBot(
         self._register_analysis_commands()
         self._register_memes_commands()
         self._register_anomaly_commands()
+        self._register_evolution_commands()
         self._register_report_commands()
 
     async def setup_hook(self) -> None:
@@ -236,6 +240,7 @@ class CipekBot(
         if self.config.memes_enabled:
             await self.gallery.open()
             start(self.describe_images)
+            start(self.evolution_watchdog)
 
         start(self.idle_watchdog)
         start(self.random_ping_watchdog)
@@ -265,6 +270,7 @@ class CipekBot(
         self.seismo_watchdog.cancel()
         self.double_watchdog.cancel()
         self.describe_images.cancel()
+        self.evolution_watchdog.cancel()
         for task in self._archive_tasks:
             task.cancel()
 

@@ -52,7 +52,6 @@ from .features.seismo import SeismoMixin
 from .features.slang import SlangMixin
 from .features.stats import StatsMixin
 from .features.status import StatusMixin
-from .features.storm import StormMixin
 from .features.tools import ToolsMixin
 from .features.voice import VoiceMixin
 
@@ -77,7 +76,6 @@ class CipekBot(
     SeismoMixin,
     CosmosMixin,
     DoubleMixin,
-    StormMixin,
     AnalysisMixin,
     ImagesMixin,
     MemesMixin,
@@ -200,7 +198,6 @@ class CipekBot(
         self._register_seismo_commands()
         self._register_cosmos_commands()
         self._register_double_commands()
-        self._register_storm_commands()
         self._register_analysis_commands()
         self._register_memes_commands()
         self._register_anomaly_commands()

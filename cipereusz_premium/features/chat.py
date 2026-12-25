@@ -19,6 +19,7 @@ from .common import (
     _BUSY_REPLY,
     _NO_MODEL,
     _PROACTIVE_MAX_TOKENS,
+    REMINDER_MARK,
     _TURN_MAX_CHARS,
     Draft,
     ToolContext,
@@ -108,7 +109,8 @@ class ChatMixin:
 
         if self.user is not None and message.author.id == self.user.id:
             # cytat rozpoznanej mowy jest juz w historii jako wypowiedz tej osoby
-            text = "\n".join(line for line in text.splitlines() if not line.startswith(">"))
+            # a potwierdzenie przypomnienia dokleja kod, model by je zmyslal
+            text = "\n".join(line for line in text.splitlines() if not line.startswith((">", REMINDER_MARK)))
             # linki do gifow i doklejone oznaczenia to robota kodu, model by je kopiowal
             text = drop_name_pings(drop_urls(text), [user.display_name for user in message.mentions])
         elif any(_is_image_attachment(attachment) for attachment in message.attachments):
@@ -207,7 +209,7 @@ class ChatMixin:
         prompt: str,
         message_text: str = "",
         topic: str = "",
-        mentioned: list[int] | None = None,
+        mentioned: dict[int, str] | None = None,
         before_id: int | None = None,
         image_bytes: bytes | None = None,
         temperature: float = 0.85,
@@ -223,7 +225,7 @@ class ChatMixin:
         topic = topic or " ".join(turn.content for turn in turns[-4:] if not turn.is_self)
 
         memory_section, lore = await self._memory_section(
-            guild_id, target_id, target_name, mentioned or [], topic
+            guild_id, target_id, target_name, list(mentioned or ()), topic
         )
         system_prompt = "\n\n".join((
             build_persona(message_text, await self.memory.get_hits(guild_id, limit=2)),
@@ -235,7 +237,9 @@ class ChatMixin:
         tools = self.tools.schemas_for(topic) if message_text else []
         history = build_history(turns)
 
-        context = ToolContext(guild_id=guild_id, channel_id=channel.id, target_user_id=target_id, channel=channel)
+        context = ToolContext(
+            guild_id=guild_id, channel_id=channel.id, target_user_id=target_id, channel=channel, mentioned=mentioned or {}
+        )
         folded = fold(message_text)
         refused = bool(_NO_MEME_RE.search(folded))
         effect_asked = bool(_EFFECT_REQUEST_RE.search(folded)) and not refused
@@ -305,6 +309,11 @@ class ChatMixin:
                     max_tokens=max_tokens,
                     tools=tools,
                 )
+        except _NO_MODEL:
+            # przypomnienie juz jest w bazie, wiec trzeba je potwierdzic takze bez tekstu modelu
+            if not context.reminders:
+                raise
+            reply = ""
         finally:
             _tool_context.reset(token)
 
@@ -335,6 +344,7 @@ class ChatMixin:
             image_url="" if context.meme is not None else context.image_url,
             lore=lore,
             meme=context.meme,
+            note=self._reminders_note(context, message_text),
         )
 
     async def _mark_lore_used(self, draft: Draft) -> None:
@@ -382,7 +392,7 @@ class ChatMixin:
                     prompt=f"{prompt}\n{REPLY_REMINDER}",
                     message_text=content,
                     topic=topic,
-                    mentioned=[user.id for user in message.mentions],
+                    mentioned={user.id: user.display_name for user in message.mentions},
                     before_id=message.id,
                     image_bytes=image_bytes,
                 )
@@ -392,7 +402,7 @@ class ChatMixin:
                 await message.reply(_BUSY_REPLY, mention_author=False)
                 return
 
-        if not draft.text and not draft.image_url and draft.meme is None:
+        if not draft.text and not draft.image_url and draft.meme is None and not draft.note:
             draft.text = _EMPTY_REPLY
 
         await message.reply(draft.content, mention_author=False, **draft.files)

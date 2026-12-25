@@ -44,6 +44,7 @@ from .features.pings import PingsMixin
 from .features.prophecy import ProphecyMixin
 from .features.radio import RadioMixin
 from .features.report import ReportMixin
+from .features.reminders import RemindersMixin
 from .features.rhythm import RhythmMixin
 from .features.seance import SeanceMixin
 from .features.seismo import SeismoMixin
@@ -81,6 +82,7 @@ class CipekBot(
     MemesMixin,
     AnomalyMixin,
     PingsMixin,
+    RemindersMixin,
     ReportMixin,
     StatsMixin,
     ToolsMixin,
@@ -200,6 +202,7 @@ class CipekBot(
         self._register_memes_commands()
         self._register_anomaly_commands()
         self._register_report_commands()
+        self._register_reminders_commands()
 
     async def setup_hook(self) -> None:
         # UWAGA: py-cord (w odroznieniu od discord.py 2.0+) najwyrazniej NIE
@@ -240,6 +243,7 @@ class CipekBot(
 
         start(self.idle_watchdog)
         start(self.random_ping_watchdog)
+        start(self.reminders_watchdog)
         if self.config.voice_enabled and self.config.haunt_enabled:
             start(self.haunt_watchdog)
         if self.config.ideas_enabled:
@@ -258,6 +262,7 @@ class CipekBot(
     async def close(self) -> None:
         self.idle_watchdog.cancel()
         self.random_ping_watchdog.cancel()
+        self.reminders_watchdog.cancel()
         self.haunt_watchdog.cancel()
         self.ideas_watchdog.cancel()
         self.archive_watchdog.cancel()

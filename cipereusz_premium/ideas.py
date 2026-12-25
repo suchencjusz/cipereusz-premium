@@ -120,7 +120,7 @@ OUTPUTS = (
 )
 # te obliczenia maja zawsze ten efekt, bo sam wykres prognozy nikogo nie obchodzi
 _SPECIAL_OUTPUTS = {
-    "prognoza": "zakład: ludzie obstawiają, bot rozlicza po fakcie",
+    "prognoza": "zakład na punkty, nie na pieniądze: ludzie obstawiają, bot rozlicza po fakcie",
     "anomalia": "alarm, który odzywa się kilka razy w roku, z progiem policzonym z historii",
 }
 

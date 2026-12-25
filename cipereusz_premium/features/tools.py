@@ -131,6 +131,19 @@ class ToolsMixin:
             return await self._seismo_facts(context.guild_id, context.channel)
 
         @self.tools.register(
+            name="duch",
+            description="duch czatu: dawny dzien najbardziej podobny do dzisiejszego i co wtedy bylo potem",
+            trigger=r"\b(?:duch(?:a|em|owi|u|y|ow)?\b|seans|(?:podobn|dawn)\w* (?:dzien|dni))",
+        )
+        async def duch(_args: dict[str, Any]) -> str:
+            context = _tool_context.get()
+            if context is None or getattr(context.channel, "guild", None) is None:
+                return "to dziala tylko na serwerze"
+            if not self.archive.is_open:
+                return _ARCHIVE_OFF
+            return await self._seance_facts(context.guild_id, context.channel)
+
+        @self.tools.register(
             name="send_image",
             description=(
                 "dolacza obrazek wrzucony kiedys na serwer albo losowy gif do twojej odpowiedzi, "

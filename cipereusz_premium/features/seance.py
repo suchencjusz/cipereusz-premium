@@ -16,6 +16,12 @@ from ..rhythm import WEEKDAYS
 from ..text import truncate_words, worth_learning
 from .common import _get_local_tz, _now_local
 
+_SILENT = (
+    f"🕯️ duchy milczą. potrzebuję co najmniej {seance.MIN_MESSAGES} wiadomości od "
+    f"{seance.DAY_START_HOUR}:00 i {seance.MIN_DAYS} dawnych dni, w których o tej porze było ich tyle samo. "
+    "starsze wiadomości dociąga admin przez /pobierz"
+)
+
 
 def _number(value: float) -> str:
     return f"{value:.0f}" if value >= 10 else f"{value:.1f}".replace(".", ",")
@@ -48,8 +54,7 @@ class SeanceMixin:
             await ctx.defer()
             await ctx.respond(**await self._seance_reply(ctx.guild.id, ctx.channel))
 
-    async def _seance_reply(self, guild_id: int, channel: Any) -> dict[str, Any]:
-        now = _now_local()
+    async def _hold_seance(self, guild_id: int, channel: Any, now: datetime) -> seance.Seance | None:
         messages = await self.archive.messages(guild_id, until=now.timestamp())
         # duch cytuje i podaje tematy, wiec bierze tylko kanaly, ktore widza wszyscy czytajacy odpowiedz
         visible = {
@@ -58,14 +63,43 @@ class SeanceMixin:
         }
         messages = [message for message in messages if message.channel_id in visible]
         with self.jobs.track("wywołuje ducha czatu"):
-            found = await asyncio.to_thread(seance.hold, messages, now)
+            return await asyncio.to_thread(seance.hold, messages, now)
+
+    async def _seance_reply(self, guild_id: int, channel: Any) -> dict[str, Any]:
+        now = _now_local()
+        found = await self._hold_seance(guild_id, channel, now)
+        return {"content": _SILENT} if found is None else {"embed": self._seance_embed(found, guild_id, now)}
+
+    async def _seance_facts(self, guild_id: int, channel: Any) -> str:
+        """To samo co /duch, ale zwyklym tekstem dla modelu."""
+        found = await self._hold_seance(guild_id, channel, _now_local())
         if found is None:
-            return {"content": (
-                f"🕯️ duchy milczą. potrzebuję co najmniej {seance.MIN_MESSAGES} wiadomości od "
-                f"{seance.DAY_START_HOUR}:00 i {seance.MIN_DAYS} dawnych dni, w których o tej porze było ich tyle samo. "
-                "starsze wiadomości dociąga admin przez /pobierz"
-            )}
-        return {"embed": self._seance_embed(found, guild_id, now)}
+            return _SILENT
+        match = found.match
+        moment = datetime.fromtimestamp(match.cut, _get_local_tz())
+        lines = [
+            f"dawny dzień najbardziej podobny do dzisiejszego (z {found.searched}): "
+            f"{moment:%d.%m.%Y}, {WEEKDAYS[moment.weekday()]}",
+            f"wiadomości do {moment:%H:%M}: dziś {len(found.today.before)}, wtedy {len(match.before)}, "
+            f"wspólni ludzie: {found.shared_people}, wspólne słowa: {', '.join(found.shared_words) or 'brak'}",
+        ]
+        if not match.after:
+            lines.append("co było potem: nic, nikt już nic nie napisał")
+        else:
+            hour = found.burst if found.burst is not None else found.loudest
+            start = datetime.fromtimestamp(match.cut + hour * 3600, _get_local_tz())
+            lines += [
+                f"co było potem: {'wybuch' if found.burst is not None else 'bez wybuchu, najgłośniej'} o {start:%H:%M}: "
+                f"{match.later[hour]} wiadomości w godzinę, zwykle {_number(found.norms[hour])}",
+                f"najwięcej pisali potem: {_names(match.after)}".replace("\\", ""),
+            ]
+            if found.later_words:
+                lines.append(f"nowe tematy potem: {', '.join(found.later_words)}")
+            quote = _quote(found)
+            if quote is not None:
+                lines.append(f"{quote.author} napisał(a): {truncate_words(' '.join(quote.content.split()), 200)}")
+        lines.append("to podobieństwo z obliczeń, a nie wróżba. całość jest pod komendą /duch")
+        return "\n".join(lines)
 
     @staticmethod
     def _seance_embed(found: seance.Seance, guild_id: int, now: datetime) -> discord.Embed:

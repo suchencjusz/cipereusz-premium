@@ -104,6 +104,20 @@ class MessageRecord:
     created_at: str
 
 
+@dataclass(frozen=True, slots=True)
+class Reminder:
+    """Czeka na chwile (due_at) albo na tylu ludzi na glosowym (people)."""
+
+    id: int
+    guild_id: int
+    channel_id: int
+    author_id: int
+    user_id: int
+    text: str
+    due_at: float | None
+    people: int | None
+
+
 class MemoryStore:
     def __init__(self, database_path: str) -> None:
         self.database_path = database_path
@@ -127,6 +141,11 @@ class MemoryStore:
         await self._connection.execute(
             "CREATE TABLE IF NOT EXISTS ideas (id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id TEXT NOT NULL,"
             " created_at TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL)"
+        )
+        await self._connection.execute(
+            "CREATE TABLE IF NOT EXISTS reminders (id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL,"
+            " channel_id INTEGER NOT NULL, author_id INTEGER NOT NULL, user_id INTEGER NOT NULL, text TEXT NOT NULL,"
+            " due_at REAL, people INTEGER)"
         )
         await self._connection.commit()
 
@@ -578,6 +597,34 @@ class MemoryStore:
             await self._db.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)", (key, value))
             await self._db.commit()
 
+    # --- przypomnienia -------------------------------------------------------
+
+    async def add_reminder(
+        self, guild_id: int, channel_id: int, author_id: int, user_id: int, text: str,
+        due_at: float | None, people: int | None,
+    ) -> Reminder:
+        values = (guild_id, channel_id, author_id, user_id, text, due_at, people)
+        async with self._lock:
+            cursor = await self._db.execute(
+                "INSERT INTO reminders (guild_id, channel_id, author_id, user_id, text, due_at, people)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                values,
+            )
+            await self._db.commit()
+        return Reminder(int(cursor.lastrowid), *values)
+
+    async def get_reminders(self, guild_id: int) -> list[Reminder]:
+        """Od najblizszego; te na liczbe osob na koncu."""
+        rows = await self._fetchall(
+            "SELECT * FROM reminders WHERE guild_id = ? ORDER BY due_at IS NULL, due_at, id", (guild_id,)
+        )
+        return [Reminder(**dict(row)) for row in rows]
+
+    async def delete_reminder(self, reminder_id: int) -> None:
+        async with self._lock:
+            await self._db.execute("DELETE FROM reminders WHERE id = ?", (reminder_id,))
+            await self._db.commit()
+
     # --- pomysly na moduly ---------------------------------------------------
 
     async def sample_lore(self, guild_id: int, newest: int = 30, older: int = 30) -> list[LoreEntry]:
@@ -689,6 +736,7 @@ class MemoryStore:
                         await self._db.execute("DELETE FROM ideas WHERE id = ?", (row["id"],))
                 for table in ("user_profiles", "pending_messages", "hits"):
                     await self._db.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
+                await self._db.execute("DELETE FROM reminders WHERE ? IN (user_id, author_id)", (int(user_id),))
                 await self._db.commit()
             except Exception:
                 await self._db.rollback()

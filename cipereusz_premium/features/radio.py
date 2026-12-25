@@ -43,7 +43,7 @@ class RadioMixin:
     def _register_radio_commands(self) -> None:
         @self.bridge_command(name="radio")
         async def radio(ctx: bridge.BridgeContext) -> None:
-            """serwis radiowy z ostatniej doby na tym kanale"""
+            """serwis radiowy z ostatniej doby na tym kanale, dziala tez po napisaniu: pusc radio"""
             if ctx.guild is None:
                 await ctx.respond("to dziala tylko na serwerze")
                 return

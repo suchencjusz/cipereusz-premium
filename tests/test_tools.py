@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from cipereusz_premium.tools import create_default_tools
+from cipereusz_premium.tools_bench import CASES, offered_tools
 
 
 def matches_page(*rows: tuple[str, str]) -> str:
@@ -16,24 +17,21 @@ def matches_page(*rows: tuple[str, str]) -> str:
     return f"<table><thead>{head}</thead><tbody>{cells}</tbody></table>"
 
 
-class TestToolSelection(unittest.TestCase):
-    def test_only_matching_tools_are_offered(self) -> None:
-        tools = create_default_tools()
-        cases = {
-            "co tam kotku": set(),
-            "ty ciulu": set(),
-            "jaka jest pogoda": {"get_weather", "search_web"},
-            "podaj prognozę na jutro": {"get_weather"},
-            "zapodaj jakąś ciekaeostkę": {"search_web"},
-            "ile stoi bitcoin": {"search_web", "sprawdz_krypto"},
-            "sprawdź mnie na filmwebie": {"search_web", "filmweb_ostatnie_filmy"},
-            "kim jest Orwell": {"wikipedia_lookup"},
-            "kto jest królem bilarda": {"search_web", "bilard_stats"},
-        }
-        for text, expected in cases.items():
-            with self.subTest(text=text):
-                names = {schema["function"]["name"] for schema in tools.schemas_for(text)}
-                self.assertEqual(names, expected)
+class TestToolDescriptions(unittest.TestCase):
+    def test_every_tool_says_what_it_does_and_when_to_use_it(self) -> None:
+        for schema in offered_tools():
+            function = schema["function"]
+            with self.subTest(name=function["name"]):
+                self.assertRegex(function["description"], r"^[A-Z][^„]+\. Użyj.*„.+”")
+
+    def test_summaries_are_first_sentences(self) -> None:
+        summaries = create_default_tools().summaries()
+        self.assertIn("Podaje kurs kryptowaluty", summaries)
+        self.assertFalse([text for text in summaries if "Użyj" in text])
+
+    def test_bench_covers_every_offered_tool(self) -> None:
+        names = {schema["function"]["name"] for schema in offered_tools()}
+        self.assertEqual(set().union(*CASES.values()), names)
 
 
 class TestToolResults(unittest.IsolatedAsyncioTestCase):

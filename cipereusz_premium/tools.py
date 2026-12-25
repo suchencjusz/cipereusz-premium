@@ -11,7 +11,7 @@ import urllib.error
 import urllib.request
 import urllib.parse
 from html.parser import HTMLParser
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Collection
 
 from .text import fold
 
@@ -144,12 +144,15 @@ def _player_stats(rows: list[list[str]], wanted: str) -> str:
 class ToolRegistry:
     def __init__(self) -> None:
         self._tools: dict[str, ToolCallable] = {}
-        self._schemas: list[tuple[str, dict[str, Any]]] = []
+        self._schemas: list[dict[str, Any]] = []
 
     def register(
-        self, name: str, description: str, parameters: dict[str, Any] | None = None, *, trigger: str
+        self, name: str, description: str, parameters: dict[str, Any] | None = None
     ):
-        """trigger: regex na tekst po fold(), ktory decyduje, czy w ogole pokazac narzedzie modelowi."""
+        """description: pierwsze zdanie mowi, co narzedzie robi, i trafia tez na liste "co umiesz".
+
+        Potem 2-3 przyklady tak, jak ludzie pisza na czacie, i ewentualnie kiedy narzedzia nie uzywac.
+        """
         def decorator(func: ToolCallable) -> ToolCallable:
             self._tools[name] = func
             schema = {
@@ -165,18 +168,21 @@ class ToolRegistry:
                     },
                 },
             }
-            self._schemas.append((trigger, schema))
+            self._schemas.append(schema)
             return func
 
         return decorator
 
     def schema(self, name: str) -> dict[str, Any]:
-        return next(schema for _trigger, schema in self._schemas if schema["function"]["name"] == name)
+        return next(schema for schema in self._schemas if schema["function"]["name"] == name)
 
-    def schemas_for(self, text: str) -> list[dict[str, Any]]:
-        """Narzedzia pasujace do wiadomosci. Kazdy opis kosztuje ok. 100-200 tokenow."""
-        folded = fold(text)
-        return [schema for trigger, schema in self._schemas if re.search(trigger, folded)]
+    def schemas(self, *, without: Collection[str] = ()) -> list[dict[str, Any]]:
+        """Wszystkie narzedzia poza wymienionymi; o uzyciu decyduje model na podstawie opisow."""
+        return [schema for schema in self._schemas if schema["function"]["name"] not in without]
+
+    def summaries(self) -> list[str]:
+        """Pierwsze zdania opisow, czyli co bot umie."""
+        return [schema["function"]["description"].partition(". ")[0] for schema in self._schemas]
 
     async def call(self, name: str, arguments: dict[str, Any]) -> str:
         handler = self._tools.get(name)
@@ -208,10 +214,10 @@ def create_default_tools() -> ToolRegistry:
 
     @registry.register(
         name="search_web",
-        description="szuka w internecie: fakty, newsy, ceny, wyniki",
-        trigger=(
-            r"\b(?:kto|co to|kiedy|gdzie|ile|jak[ia]\w*|ktor\w+|dlaczego|czemu|sprawdz\w*|wyszuk\w*|poszuk\w*"
-            r"|znajdz|news\w*|wiadomosci|cieka\w*|wynik\w*|cen[aey]|koszt\w*|premier\w*|polec\w*|google)\b"
+        description=(
+            "Szuka w internecie. "
+            "Użyj, gdy ktoś pyta o fakt, osobę, newsa, wynik, cenę albo premierę, których nie jesteś pewien: „opowiedz o Tusku”, „co tam w Sejmie”. "
+            "Nie do pytań o ludzi z tego czatu."
         ),
         parameters={
             "type": "object",
@@ -270,8 +276,11 @@ def create_default_tools() -> ToolRegistry:
 
     @registry.register(
         name="wikipedia_lookup",
-        description="streszczenie hasla z Wikipedii: kim albo czym jest X",
-        trigger=r"\b(?:kim (?:jest|byl)|czym (?:jest|sa)|co to|kto to|definicj\w*|wikiped\w*|co znaczy)\b",
+        description=(
+            "Streszcza hasło z Wikipedii. "
+            "Użyj przy: „kto to był Piłsudski”, „wytłumacz fotosyntezę”. "
+            "Świeże sprawy sprawdzaj w search_web."
+        ),
         parameters={
             "type": "object",
             "properties": {
@@ -320,8 +329,10 @@ def create_default_tools() -> ToolRegistry:
 
     @registry.register(
         name="get_weather",
-        description="pogoda teraz oraz prognoza na dzis, jutro i pojutrze",
-        trigger=r"\b(?:pogod|prognoz|deszcz|pada|snieg|temperatur|stopni|ciepl|zimno|mroz|burz|wieje)",
+        description=(
+            "Podaje aktualną pogodę oraz prognozę na dziś, jutro i pojutrze. "
+            "Użyj też, gdy słowo „pogoda” nie pada: „leje u was?”, „brać kurtkę?”, „jak na jutro i pojutrze?”."
+        ),
         parameters={
             "type": "object",
             "properties": {
@@ -343,8 +354,11 @@ def create_default_tools() -> ToolRegistry:
 
     @registry.register(
         name="sprawdz_krypto",
-        description="aktualna cena kryptowaluty",
-        trigger=r"\b(?:krypto|bitcoin|btc|ethereum|eth\b|doge|solan|coin)",
+        description=(
+            "Podaje kurs kryptowaluty. "
+            "Użyj przy: „po ile bitek”, „doge rośnie?”. "
+            "Nie do zwykłych walut i akcji."
+        ),
         parameters={
             "type": "object",
             "properties": {
@@ -388,8 +402,10 @@ def create_default_tools() -> ToolRegistry:
 
     @registry.register(
         name="bilard_stats",
-        description="statystyki bilarda kranus pro",
-        trigger=r"\b(?:bilard|ranking|mecz|krol)",
+        description=(
+            "Podaje wyniki i ranking bilarda ekipy (Kranus Pro). "
+            "Użyj przy: „kto wymiata w bila”, „kto dziś grał”."
+        ),
         parameters={
             "type": "object",
             "properties": {
@@ -462,8 +478,11 @@ def create_default_tools() -> ToolRegistry:
 
     @registry.register(
         name="filmweb_ostatnie_filmy",
-        description="ostatnio ocenione filmy uzytkownika filmwebu, do wysmiania jego gustu",
-        trigger=r"\bfilmweb",
+        description=(
+            "Pokazuje ostatnie oceny z Filmwebu. "
+            "Użyj przy: „zobacz, co oglądał jan123”. "
+            "Bez loginu najpierw o niego zapytaj."
+        ),
         parameters={
             "type": "object",
             "properties": {

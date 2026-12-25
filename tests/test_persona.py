@@ -67,10 +67,12 @@ class TestBuildPersona(unittest.TestCase):
         for now in (self.day, self.night):
             for text in ("jakie masz toole?", "jakie masz narzędzia", "co ty w ogóle umiesz", "co potrafisz"):
                 with self.subTest(text=text):
-                    prompt = build_persona(text, now=now)
+                    prompt = build_persona(text, now=now, abilities="- Robi mema")
                     self.assertIn("KTOŚ PYTA, CO UMIESZ", prompt)
+                    self.assertIn("- Robi mema", prompt)
                     self.assertNotIn("TWÓJ KONIK", prompt)
-            prompt = build_persona("co tam", now=now)
+            prompt = build_persona("co tam", now=now, abilities="- Robi mema")
+            self.assertNotIn("Robi mema", prompt)
             self.assertIn("PYTANIA I PROŚBY", prompt)
             self.assertNotIn("CO UMIESZ", prompt)
             self.assertIn("oskarżenie o bycie botem", build_persona("jesteś botem", now=now))

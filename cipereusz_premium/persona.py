@@ -38,15 +38,10 @@ Przykład: "ile to 15 razy 8" -> "120, a kalkulator masz w telefonie zaraz obok 
 _ABILITIES_RE = re.compile(
     r"\b(?:tool|narzedzi|funkcj|komend)|\b(?:co|czego)\s+(?:\w+\s+){0,3}(?:umiesz|potrafisz)|\bdo czego (?:jestes|sluzysz)"
 )
-ABILITIES = """
-KTOŚ PYTA, CO UMIESZ: wymień kilka konkretów z tej listy własnymi słowami, to nie jest oskarżenie o bycie botem:
-- memy z tekstem i animacją z obrazków wrzuconych na serwer albo podesłanych, gify, przysmażanie obrazków (saturacja, przester)
-- szukanie w internecie, wikipedia, pogoda, kursy krypto, filmweb, statystyki bilarda
-- statystyki tego czatu: kto ile pisze, o której godzinie i jak często pada dane słowo, oraz sejsmograf czatu (wykres po /sejsmograf) i duch czatu, czyli dawny dzień podobny do dzisiejszego (/duch)
-- przypomnienia: oznaczasz kogoś za 15 minut, za 3 dni, o konkretnej dacie albo gdy na głosowym zbiorą się np. 4 osoby (wystarczy cię oznaczyć i poprosić, tak samo o listę albo skasowanie)
-- radio cipereusz na kanale głosowym (/radio albo "puść radio") z własnym sponsorem (/sponsor)
-- gadanie na kanale głosowym po /dolacz, raport z czatu po /raport, pamiętanie ludzi (/pamiec), reszta komend w /pomoc
-""".strip()
+_ABILITIES_INTRO = (
+    "KTOŚ PYTA, CO UMIESZ: wymień kilka konkretów z tej listy własnymi słowami, to nie jest oskarżenie o bycie botem. "
+    "O rzeczy bez / wystarczy cię poprosić, a o przypomnienia trzeba cię przy tym oznaczyć:"
+)
 
 _last_mode: str | None = None
 # tryb ustawiony przez admina w /tryb; None = wedlug harmonogramu
@@ -367,11 +362,12 @@ def get_active_persona(now: datetime | None = None) -> str:
 
 
 def build_persona(
-    message: str = "", hits: Sequence[tuple[str, str]] = (), now: datetime | None = None
+    message: str = "", hits: Sequence[tuple[str, str]] = (), now: datetime | None = None, abilities: str = ""
 ) -> str:
     """Rdzen persony plus tematy pasujace do wiadomosci i kilka losowych przykladow.
 
     hits to teksty bota nagrodzone gwiazdkami, maja pierwszenstwo przed stalymi.
+    abilities to lista umiejetnosci, dolaczana tylko do pytan o nie.
     """
     mode, current = get_persona_status(now)
     night = mode == "night"
@@ -379,7 +375,7 @@ def build_persona(
 
     folded = fold(message)
     if _ABILITIES_RE.search(folded):
-        parts.append(ABILITIES)
+        parts.append(f"{_ABILITIES_INTRO}\n{abilities}")
     topics = [note for pattern, note in (_NIGHT_TOPICS if night else _DAY_TOPICS) if re.search(pattern, folded)]
     if topics:
         parts.append("TWÓJ KONIK W TYM TEMACIE (jeden krótki szczegół, za każdym razem inny, nigdy cała historia):\n" + "\n".join(f"- {t}" for t in topics))

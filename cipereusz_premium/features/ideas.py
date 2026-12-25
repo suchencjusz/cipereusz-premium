@@ -22,7 +22,6 @@ from ..ideas import (
 )
 from ..jobs import tracked
 from ..llm import NoModelError
-from ..persona import ABILITIES
 from ..text import truncate_words
 from .common import _BUSY_REPLY, _NO_MODEL, _now_local
 
@@ -135,9 +134,10 @@ class IdeasMixin:
     def _abilities(self) -> str:
         """Co bot juz umie, z opisami: sama nazwa komendy nic modelowi nie mowi."""
         commands = sorted((command.name, command.help or "") for command in self.commands)
-        lines = [f"- /{name}: {about}" for name, about in commands if not about.startswith("(admin)")]
-        # pierwsza linia ABILITIES to instrukcja do rozmowy, a nie umiejetnosc
-        return "\n".join([ABILITIES.partition("\n")[2], *lines])
+        return "\n".join([
+            *(f"- {summary}" for summary in self.tools.summaries()),
+            *(f"- /{name}: {about}" for name, about in commands if not about.startswith("(admin)")),
+        ])
 
     async def _show_ideas(
         self, ctx: Any, ideas: list[tuple[int, str, str, str]], empty: str = "brak pomysłów, wymyśl nowe przez /wymysl"

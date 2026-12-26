@@ -183,6 +183,24 @@ class ToolsMixin:
             return await self._seismo_facts(context.guild_id, context.channel)
 
         @self.tools.register(
+            name="echo_glosowego",
+            description=(
+                "Sprawdza, czy posiadówka na głosowym nakręca następne, czy zabawa gaśnie. "
+                "Użyj przy: „nakręcamy się na głosowym?”. "
+                "Nie do pytań, kto ile siedzi."
+            ),
+            short="czy posiadówki się nakręcają",
+            trigger=r"\b(?:glosow|posiadow|posied|nakrec|echo)",
+        )
+        async def echo_glosowego(_args: dict[str, Any]) -> str:
+            context = _tool_context.get()
+            if context is None or getattr(context.channel, "guild", None) is None:
+                return "to dziala tylko na serwerze"
+            if not self.archive.is_open:
+                return _ARCHIVE_OFF
+            return await self._echo_facts(context.guild_id)
+
+        @self.tools.register(
             name="duch",
             short="dawny dzień podobny do dziś",
             trigger=r"\b(?:duch|seans|wywolaj|(?:podobn|dawn|tak)\w* (?:dzien|dni))",

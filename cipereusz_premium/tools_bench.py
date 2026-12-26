@@ -53,6 +53,7 @@ CASES: dict[str, set[str]] = {
     "trzęsło dzisiaj?": {"sejsmograf"},
     "kiedy był dziś największy dym na czacie": {"sejsmograf", "statystyki_czatu"},
     "wywołaj ducha": {"duch"},
+    "jak raz posiedzimy na głosowym to potem siedzimy częściej?": {"echo_glosowego"},
     "kto prowadzi w tych skrzyżowanych obrazkach": {"ewolucja"},
     "pokaż jakiegoś kota": {"send_image"},
     "zapodaj coś śmiesznego do obejrzenia": {"send_image"},

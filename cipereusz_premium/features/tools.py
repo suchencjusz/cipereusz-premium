@@ -133,6 +133,39 @@ class ToolsMixin:
             )
 
         @self.tools.register(
+            name="glosowy",
+            short="kto ile siedzi na głosowym",
+            trigger=r"\b(?:glosow|kanal|voice|siedz|(?:prze|po)siad|posiedz|kisn|kisi|(?:po)?gada|z kim\b|csv|html)",
+            description=(
+                "Mówi, kto ile siedzi na głosowym, kto z kim, kto jest tam teraz i jakie są rekordy. "
+                "Użyj przy: „kto najwięcej przesiaduje na głosowym”, „z kim gada Zenek”. "
+                "Nie do pytań o pisanie."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "osoba": {"type": "string", "description": "nick, gdy pytanie jest o jedna osobe; o siebie pyta rozmowca"},
+                    "dni": {"type": "integer", "description": "ile ostatnich dni, 1 to dzisiaj, 0 to wszystko"},
+                    "plik": {"type": "string", "enum": ["html", "csv"], "description": "tylko gdy ktos prosi o plik; html ma wykresy"},
+                },
+                "additionalProperties": False,
+            },
+        )
+        async def glosowy(args: dict[str, Any]) -> str:
+            context = _tool_context.get()
+            if context is None or getattr(context.channel, "guild", None) is None:
+                return "to dziala tylko na serwerze"
+            if not self.voicelog.is_open:
+                return "dziennik głosowego jest wyłączony"
+            try:
+                days = int(args.get("dni") or 0)
+            except (TypeError, ValueError):
+                days = 0
+            return await self._voicelog_answer(
+                context, str(args.get("osoba") or ""), days, str(args.get("plik") or "")
+            )
+
+        @self.tools.register(
             name="sejsmograf",
             short="wybuchy pisania i trzęsienia ziemi",
             trigger=r"\b(?:sejsmo|wstrzas|(?:za)?trzes|trzesl|epicentr|magnitud|dym|wybuch|gorac|awantur|inb)",

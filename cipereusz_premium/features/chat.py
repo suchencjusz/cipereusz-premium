@@ -237,7 +237,7 @@ class ChatMixin:
         pinged = self.user is not None and self.user.id in (mentioned or {})
         # mem dochodzi nizej, gdy jest z czego go zrobic, a przypomnienia sa tylko po oznaczeniu bota
         hidden = {"make_meme"} if pinged else {"make_meme", *REMINDER_TOOLS}
-        tools = self.tools.schemas(without=hidden) if message_text else []
+        tools, spare_tools = self.tools.select(topic, without=hidden) if message_text else ([], [])
         history = build_history(turns)
 
         context = ToolContext(
@@ -277,7 +277,9 @@ class ChatMixin:
                     return Draft(text="nie mam z czego zrobić mema, wrzuć jakiś obrazek i poproś jeszcze raz")
         if context.pictures or context.chat_image is not None:
             if meme_asked:
-                tools = [schema for schema in tools if schema["function"]["name"] != "send_image"]
+                tools, spare_tools = (
+                    [schema for schema in group if schema["function"]["name"] != "send_image"] for group in (tools, spare_tools)
+                )
             log.info(
                 "memy: narzedzie dla modelu, prosba=%s z_archiwum=%d z_rozmowy=%s",
                 meme_asked, len(context.pictures), context.chat_image is not None,
@@ -302,6 +304,7 @@ class ChatMixin:
                     image_bytes=seen,
                     max_tokens=_REPLY_MAX_TOKENS,
                     tools=tools,
+                    spare_tools=spare_tools,
                 )
             else:
                 reply = await self.llm.generate_reply(
@@ -312,6 +315,7 @@ class ChatMixin:
                     temperature=temperature,
                     max_tokens=_REPLY_MAX_TOKENS,
                     tools=tools,
+                    spare_tools=spare_tools,
                 )
         except _NO_MODEL:
             # przypomnienie zapisze i potwierdzi sam kod, takze bez modelu

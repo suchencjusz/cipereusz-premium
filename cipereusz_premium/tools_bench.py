@@ -47,7 +47,7 @@ CASES: dict[str, set[str]] = {
     "kto pierwszy zaczął tu gadać sztos": {"epidemia"},
     "skąd się u nas wzięło słowo bambik": {"epidemia"},
     "z jakimi słowami trzyma się u nas szlifierka": {"symbioza"},
-    "kto z kim tu zawsze gada, a kto się mija": {"symbioza"},
+    "kto z kim tu zawsze pisze, a kto się mija": {"symbioza"},
     "trzęsło dzisiaj?": {"sejsmograf"},
     "kiedy był dziś największy dym na czacie": {"sejsmograf", "statystyki_czatu"},
     "wywołaj ducha": {"duch"},

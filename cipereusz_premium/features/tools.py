@@ -201,9 +201,9 @@ class ToolsMixin:
                 r"z kim|z jakimi slow)"
             ),
             description=(
-                "Sprawdza, które słowa padają obok danego słowa i kto go nadużywa albo unika, a bez słowa: kto z kim gada, a kto się mija. "
-                "Użyj przy: „z czym się u nas łączy kebab”, „kto z kim się tu trzyma”. "
-                "Nie do pytań, kto słowo wymyślił ani ile razy padło."
+                "Sprawdza, które słowa padają obok danego słowa i kto go nadużywa albo unika, a bez słowa: kto z kim pisze na czacie, a kto się mija. "
+                "Użyj przy: „z czym się u nas łączy kebab”, „kto z kim tu najczęściej pisze”. "
+                "Nie do pytań o głosowy, ani kto słowo wymyślił."
             ),
             parameters={
                 "type": "object",

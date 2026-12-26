@@ -72,9 +72,10 @@ class MemoryMixin:
                 if self.gallery.is_open:
                     await self._forget_in_evolution()
                 archived = await self.archive.forget_user(kto.id) if self.archive.is_open else 0
+                visits = await self.voicelog.forget_user(kto.id) if self.voicelog.is_open else 0
                 message = (
-                    f"skasowane: profil, wspomnienia ({removed}), obrazki ({pictures}) "
-                    f"i wiadomości w archiwum ({archived}) {kto.display_name}"
+                    f"skasowane: profil, wspomnienia ({removed}), obrazki ({pictures}), "
+                    f"wiadomości w archiwum ({archived}) i wizyty na głosowym ({visits}) {kto.display_name}"
                 )
             else:
                 message = "podaj numer wpisu z /pamiec albo: wszystko @osoba"

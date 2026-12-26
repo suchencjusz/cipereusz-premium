@@ -87,6 +87,8 @@ class BotConfig:
     ideas_enabled: bool
     archive_enabled: bool
     archive_path: str
+    voice_log_enabled: bool
+    voice_log_path: str
     tape_enabled: bool
     detonator_enabled: bool
     rhythm_enabled: bool
@@ -145,6 +147,10 @@ def load_config() -> BotConfig:
 
     archive_path = os.getenv("ARCHIVE_PATH", "").strip() or os.path.join(
         os.path.dirname(database_path) or ".", "archiwum.sqlite3"
+    )
+
+    voice_log_path = os.getenv("VOICE_LOG_PATH", "").strip() or os.path.join(
+        os.path.dirname(database_path) or ".", "glosowy.sqlite3"
     )
 
     memory_pending_cap = int(os.getenv("MEMORY_PENDING_CAP", "300"))
@@ -214,6 +220,8 @@ def load_config() -> BotConfig:
         ideas_enabled=_env_bool("IDEAS_ENABLED", True),
         archive_enabled=_env_bool("ARCHIVE_ENABLED", True),
         archive_path=archive_path,
+        voice_log_enabled=_env_bool("VOICE_LOG_ENABLED", True),
+        voice_log_path=voice_log_path,
         tape_enabled=_env_bool("TAPE_ENABLED", True),
         detonator_enabled=_env_bool("DETONATOR_ENABLED", True),
         rhythm_enabled=_env_bool("RHYTHM_ENABLED", True),

@@ -29,6 +29,7 @@ from .text import ChatTurn, worth_learning
 from .tools import create_default_tools
 from .tts import TextToSpeech
 from .voice import VoiceSession
+from .voicelog import VoiceLog
 from .features.common import _now, _now_local
 from .features.analysis import AnalysisMixin
 from .features.anomaly import AnomalyMixin
@@ -56,6 +57,7 @@ from .features.stats import StatsMixin
 from .features.status import StatusMixin
 from .features.tools import ToolsMixin
 from .features.voice import VoiceMixin
+from .features.voicelog import VoiceLogMixin
 
 log = logging.getLogger(__name__)
 
@@ -67,6 +69,7 @@ class CipekBot(
     ChatMixin,
     MemoryMixin,
     VoiceMixin,
+    VoiceLogMixin,
     RadioMixin,
     IdeasMixin,
     StatusMixin,
@@ -167,6 +170,9 @@ class CipekBot(
         self._radio_on: set[int] = set()
         self._radio_next: dict[int, float] = {}
         self.archive = Archive(config.archive_path)
+        self.voicelog = VoiceLog(config.voice_log_path)
+        self._voicelog_lock = asyncio.Lock()
+        self._voicelog_online = True
         # skala sejsmografu na dany dzien i ostatnio pobrane trzesienia Ziemi
         self._seismo: dict[int, tuple[str, seismo.Study]] = {}
         self._quakes: tuple[float, list[seismo.Quake]] = (float("-inf"), [])
@@ -191,6 +197,7 @@ class CipekBot(
     def _register_commands(self) -> None:
         self._register_memory_commands()
         self._register_voice_commands()
+        self._register_voicelog_commands()
         self._register_radio_commands()
         self._register_ideas_commands()
         self._register_status_commands()
@@ -225,7 +232,7 @@ class CipekBot(
                 await self._start_up()
 
     @staticmethod
-    async def _open_store(store: MemoryStore | Archive) -> None:
+    async def _open_store(store: MemoryStore | Archive | VoiceLog) -> None:
         if store.is_open:
             return
         try:
@@ -255,6 +262,9 @@ class CipekBot(
             start(self.haunt_watchdog)
         if self.config.ideas_enabled:
             start(self.ideas_watchdog)
+        if self.config.voice_log_enabled:
+            await self._open_store(self.voicelog)
+            start(self.voicelog_watchdog)
         if self.config.archive_enabled:
             await self._open_store(self.archive)
             start(self.archive_watchdog)
@@ -273,6 +283,7 @@ class CipekBot(
         self.haunt_watchdog.cancel()
         self.ideas_watchdog.cancel()
         self.archive_watchdog.cancel()
+        self.voicelog_watchdog.cancel()
         self.seismo_watchdog.cancel()
         self.double_watchdog.cancel()
         self.describe_images.cancel()
@@ -289,12 +300,14 @@ class CipekBot(
 
         await self.memory.close()
         await self.archive.close()
+        await self.voicelog.close()
         if self.llm.night is not None:
             await self.llm.night.client.close()
         await super().close()
 
     async def on_ready(self) -> None:
         print(f"logged in as {self.user}")
+        self._voicelog_online = True
         while not self.is_closed():
             try:
                 await self._initialize()

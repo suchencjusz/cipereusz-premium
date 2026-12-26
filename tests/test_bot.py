@@ -3,6 +3,7 @@ import base64
 import io
 import json
 import os
+import re
 import tempfile
 import time
 import unittest
@@ -1204,6 +1205,25 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         [result] = [message for message in self.requests[1]["messages"] if message["role"] == "tool"]
         self.assertIn("1. Klakson: 3 (75%), 2. Zenobi: 1 (25%)", result["content"])
         self.assertEqual(len(channel.sent), 1)
+
+    async def test_model_can_reach_a_tool_missed_by_triggers(self) -> None:
+        def offered(request: dict) -> dict[str, str]:
+            return {schema["function"]["name"]: schema["function"]["description"] for schema in request["tools"]}
+
+        channel = FakeChannel(5)
+
+        async def pick():
+            listed = offered(self.requests[0])["wez_narzedzie"]
+            number = re.search(r"(\d+)\. kurs krypto", listed).group(1)
+            return "wez_narzedzie", f'{{"numer":{number}}}'
+
+        self.answers = [pick, ("sprawdz_krypto", "{}"), "drogo"]
+        with mock.patch.dict(self.bot.tools._tools, sprawdz_krypto=lambda _args: "48484 usd"):
+            await self.bot.on_message(make_message(1, ZENOBI, "co tam u satoshiego", channel, mentions=[BOT]))
+        self.assertNotIn("sprawdz_krypto", offered(self.requests[0]))
+        self.assertIn("sprawdz_krypto", offered(self.requests[1]))
+        self.assertEqual(self.requests[2]["messages"][-1]["content"], "48484 usd")
+        self.assertEqual(channel.sent, ["drogo"])
 
     async def test_meme_tool_uses_archive_and_sends_file(self) -> None:
         await self._open_gallery()

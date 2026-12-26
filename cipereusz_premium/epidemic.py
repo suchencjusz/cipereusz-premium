@@ -111,31 +111,40 @@ _ROW = 48
 MAX_PEOPLE, MAX_CHANNELS = 12, 8
 
 
+def drawable(value: str, font: ImageFont.FreeTypeFont) -> str:
+    """Bez emoji i znakow, ktorych nie ma w foncie, bo wyszlyby z nich puste kwadraty."""
+    missing = bytes(font.getmask("\uffff"))
+    value = "".join(
+        char for char in unicodedata.normalize("NFKC", value)
+        if char == " " or (char.isprintable() and bytes(font.getmask(char)) != missing)
+    )
+    return " ".join(value.split()) or "?"
+
+
+def shorten(value: str, width: float, font: ImageFont.FreeTypeFont) -> str:
+    """Ucina z wielokropkiem, gdy tekst nie miesci sie w width pikselach."""
+    if font.getlength(value) <= width:
+        return value
+    while value and font.getlength(value + "…") > width:
+        value = value[:-1]
+    return value + "…"
+
+
 def render(
     found: Epidemic, word: str, names: Mapping[int, str], channel_names: Mapping[int, str], now: float, tz: tzinfo
 ) -> bytes:
     """Osoby i kanaly w kolejnosci zarazania: duza kropka to pierwsze uzycie, male to nastepne."""
     scale = 2
     fonts = {size: ImageFont.truetype(str(_FONT), size * scale) for size in (15, 16, 18, 28)}
-    missing = bytes(fonts[18].getmask("\uffff"))
     end = max(now, found.last.at)
     # co najmniej godzina, zeby swieze slowo nie dzielilo przez zero
     start = min(found.zero.at, end - 3600)
 
     def clean(value: str) -> str:
-        """Bez emoji i znakow, ktorych nie ma w foncie, bo wyszlyby z nich puste kwadraty."""
-        value = "".join(
-            char for char in unicodedata.normalize("NFKC", value)
-            if char == " " or (char.isprintable() and bytes(fonts[18].getmask(char)) != missing)
-        )
-        return " ".join(value.split()) or "?"
+        return drawable(value, fonts[18])
 
     def fit(value: str, width: float, size: int) -> str:
-        if fonts[size].getlength(value) <= width * scale:
-            return value
-        while value and fonts[size].getlength(value + "…") > width * scale:
-            value = value[:-1]
-        return value + "…"
+        return shorten(value, width * scale, fonts[size])
 
     def person(message: ArchivedMessage) -> str:
         return clean(names.get(message.author_id, message.author))

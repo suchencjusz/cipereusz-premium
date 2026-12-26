@@ -53,6 +53,7 @@ from .features.seismo import SeismoMixin
 from .features.slang import SlangMixin
 from .features.stats import StatsMixin
 from .features.status import StatusMixin
+from .features.symbiosis import SymbiosisMixin
 from .features.tools import ToolsMixin
 from .features.voice import VoiceMixin
 
@@ -78,6 +79,7 @@ class CipekBot(
     CosmosMixin,
     DoubleMixin,
     EpidemicMixin,
+    SymbiosisMixin,
     AnalysisMixin,
     ImagesMixin,
     MemesMixin,
@@ -201,6 +203,7 @@ class CipekBot(
         self._register_cosmos_commands()
         self._register_double_commands()
         self._register_epidemic_commands()
+        self._register_symbiosis_commands()
         self._register_analysis_commands()
         self._register_memes_commands()
         self._register_anomaly_commands()

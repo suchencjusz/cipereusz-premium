@@ -3,6 +3,7 @@
     python -m cipereusz_premium.tools_bench
     python -m cipereusz_premium.tools_bench openrouter:google/gemma-4-31b-it:free groq:openai/gpt-oss-120b
 
+Model dostaje to samo co na czacie: pelne opisy tooli pasujacych do zdania i krotka liste reszty.
 Jeden model to ok. 30 zapytan z jego dziennego limitu.
 """
 
@@ -10,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import os
 from datetime import datetime
 from typing import Any
@@ -20,7 +22,7 @@ from groq import AsyncGroq
 from .features.tools import ToolsMixin
 from .llm import TOOLS_HINT, ask_openrouter, groq_options, openrouter_client
 from .persona import REPLY_REMINDER, build_persona
-from .tools import create_default_tools
+from .tools import MORE_TOOLS, ToolRegistry, create_default_tools, picked_tool
 
 # zdanie -> narzedzia, z ktorych kazde jest dobre; pusty zbior = ma odpowiedziec bez narzedzia.
 # wiekszosci zdan nie ma w opisach, zeby sprawdzac kojarzenie, a nie przepisywanie przykladow
@@ -75,9 +77,22 @@ class _Tools(ToolsMixin):
         self._register_tools()
 
 
-def offered_tools() -> list[dict[str, Any]]:
+def offered_tools(text: str, registry: ToolRegistry | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Pasujace do zdania i reszta, jak na czacie po oznaczeniu bota."""
     # mem zalezy od obrazkow w archiwum, wiec tu go nie ma
-    return _Tools().tools.schemas(without={"make_meme"})
+    return (registry or _Tools().tools).select(text, without={"make_meme"})
+
+
+def used_tools(calls: list[Any], spare: list[dict[str, Any]]) -> set[str]:
+    """Wybrane narzedzia; siegniecie po cos z krotkiej listy liczy sie jak wybor tego narzedzia."""
+    used = set()
+    for call in calls:
+        name = call.function.name
+        if name == MORE_TOOLS:
+            picked = picked_tool(spare, json.loads(call.function.arguments or "{}"))
+            name = picked["function"]["name"] if picked is not None else "zly numer z listy"
+        used.add(name)
+    return used
 
 
 async def main() -> None:
@@ -88,8 +103,8 @@ async def main() -> None:
     load_dotenv()
     models = args.models or [f"openrouter:{os.getenv('OPENROUTER_MODEL') or 'z-ai/glm-5.3:free'}"]
     keys = {"openrouter": os.getenv("OPENROUTER_API_KEY"), "groq": os.getenv("GROQ_API_KEY")}
-    tools = offered_tools()
 
+    registry = _Tools().tools
     for spec in models:
         provider, _, model = spec.partition(":")
         print(f"\n### {model}")
@@ -97,31 +112,34 @@ async def main() -> None:
             print(f"  pominiety, brak klucza dla {provider}")
             continue
         client = openrouter_client(keys[provider]) if provider == "openrouter" else AsyncGroq(api_key=keys[provider])
-        good = failed = 0
+        good = failed = tokens = 0
         for text, expected in CASES.items():
+            tools, spare = offered_tools(text, registry)
             kwargs: dict[str, Any] = {
                 "messages": [
                     {"role": "system", "content": f"{build_persona(text, now=datetime(2026, 12, 18, 15))}\n\n{TOOLS_HINT}"},
                     {"role": "user", "content": f"tester: {text}\n{REPLY_REMINDER}"},
                 ],
-                "temperature": 0.85, "tools": tools, "tool_choice": "auto",
+                "temperature": 0.85, "tools": [*tools, registry.more_tools(spare)], "tool_choice": "auto",
             }
             try:
                 if provider == "openrouter":
                     response = await ask_openrouter(client, model, 800, **kwargs)
                 else:
                     response = await client.chat.completions.create(model=model, **groq_options(model, 800), **kwargs)
-                used = {call.function.name for call in response.choices[0].message.tool_calls or []}
+                used = used_tools(response.choices[0].message.tool_calls or [], spare)
             except Exception as exc:
                 failed += 1
                 print(f"  BLAD {text}: {type(exc).__name__}: {str(exc)[:150]}")
             else:
                 ok = bool(used) and used <= expected if expected else not used
                 good += ok
+                tokens += getattr(response.usage, "prompt_tokens", 0) or 0
                 wanted = "" if ok else f" (mialo byc: {' albo '.join(sorted(expected)) or 'nic'})"
                 print(f"  {'ok ' if ok else 'ZLE'} {text} -> {', '.join(sorted(used)) or 'nic'}{wanted}")
             await asyncio.sleep(_PAUSE[provider])
-        print(f"  trafione: {good}/{len(CASES) - failed}, bledy polaczenia: {failed}")
+        print(f"  trafione: {good}/{len(CASES) - failed}, bledy polaczenia: {failed}, "
+              f"srednio {tokens // max(1, len(CASES) - failed)} tokenow wejscia")
         await client.close()
 
 

@@ -15,7 +15,7 @@ from groq import AsyncGroq, RateLimitError
 from .night import NightModel
 from .persona import MEMORY_EXTRACTION_PERSONA, REPORT_PERSONA
 from .text import clean_reply, strip_think
-from .tools import ToolRegistry
+from .tools import MORE_TOOLS, ToolRegistry, picked_tool
 
 log = logging.getLogger(__name__)
 
@@ -469,7 +469,11 @@ class GroqService:
         max_tokens: int = 160,
         tool_loop_limit: int = 4,
         tools: list[dict[str, Any]] | None = None,
+        spare_tools: list[dict[str, Any]] | None = None,
     ) -> str:
+        """spare_tools: model widzi je jako krotka liste i dopiero gdy ktoregos chce, dostaje jego pelny opis."""
+        spare = spare_tools or []
+        tools = [*(tools or []), *([self.tools.more_tools(spare)] if spare else [])]
         if tools:
             system_prompt = f"{system_prompt}\n\n{TOOLS_HINT}"
         messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}, *(history or [])]
@@ -506,7 +510,7 @@ class GroqService:
                 self.stats.failures += 1
                 log.error(
                     "chat request failed model=%s attempt=%d tools=%s: %s",
-                    model, attempt, len(tools or []), exc,
+                    model, attempt, len(tools), exc,
                 )
 
                 if tools and "tool_use_failed" in str(exc).lower():
@@ -529,8 +533,8 @@ class GroqService:
             tool_calls = getattr(choice, "tool_calls", None) or []
             usage = getattr(response, "usage", None)
             log.info(
-                "chat request model=%s attempt=%d czas=%.3fs tool_calls=%d prompt_tokens=%s completion_tokens=%s",
-                used_model, attempt, elapsed, len(tool_calls),
+                "chat request model=%s attempt=%d czas=%.3fs tools=%d tool_calls=%d prompt_tokens=%s completion_tokens=%s",
+                used_model, attempt, elapsed, len(tools), len(tool_calls),
                 getattr(usage, "prompt_tokens", "?"), getattr(usage, "completion_tokens", "?"),
             )
             
@@ -567,7 +571,15 @@ class GroqService:
                         log.warning("nieprawidlowe argumenty narzedzia %s: %r", tool_call.function.name, raw_args)
                         arguments = {}
                     
-                    result = await self.tools.call(tool_call.function.name, arguments)
+                    if tool_call.function.name == MORE_TOOLS:
+                        picked = picked_tool(spare, arguments)
+                        if picked is not None and picked not in tools:
+                            tools = [*tools, picked]
+                        name = picked["function"]["name"] if picked is not None else ""
+                        log.info("model dobral narzedzie z listy: %s", name or raw_args)
+                        result = f"masz teraz narzedzie {name}, uzyj go" if name else "nie ma takiego numeru na liscie"
+                    else:
+                        result = await self.tools.call(tool_call.function.name, arguments)
 
                     messages.append(
                         {
@@ -596,6 +608,7 @@ class GroqService:
         history: list[dict[str, Any]] | None = None,
         max_tokens: int = 220,
         tools: list[dict[str, Any]] | None = None,
+        spare_tools: list[dict[str, Any]] | None = None,
     ) -> str:
         image_data_url = "data:image/jpeg;base64," + base64.b64encode(image_bytes).decode("ascii")
         
@@ -611,6 +624,7 @@ class GroqService:
             temperature=0.7,
             max_tokens=max_tokens,
             tools=tools,
+            spare_tools=spare_tools,
         )
 
     @property

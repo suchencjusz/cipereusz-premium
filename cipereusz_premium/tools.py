@@ -141,20 +141,41 @@ def _player_stats(rows: list[list[str]], wanted: str) -> str:
     )
 
 
+MORE_TOOLS = "wez_narzedzie"
+
+
+def picked_tool(spare: list[dict[str, Any]], arguments: dict[str, Any]) -> dict[str, Any] | None:
+    """Narzedzie, o ktore model poprosil przez more_tools; None, gdy podal zly numer."""
+    try:
+        number = int(arguments.get("numer") or 0)
+    except (TypeError, ValueError):
+        return None
+    return spare[number - 1] if 1 <= number <= len(spare) else None
+
+
 class ToolRegistry:
     def __init__(self) -> None:
         self._tools: dict[str, ToolCallable] = {}
         self._schemas: list[dict[str, Any]] = []
+        self._triggers: dict[str, str] = {}
+        self._shorts: dict[str, str] = {}
 
     def register(
-        self, name: str, description: str, parameters: dict[str, Any] | None = None
+        self, name: str, description: str, parameters: dict[str, Any] | None = None, *,
+        trigger: str = r"(?!)", short: str = "",
     ):
         """description: pierwsze zdanie mowi, co narzedzie robi, i trafia tez na liste "co umiesz".
 
         Potem 2-3 przyklady tak, jak ludzie pisza na czacie, i ewentualnie kiedy narzedzia nie uzywac.
+
+        trigger: regex na wiadomosc po fold(); gdy pasuje, model od razu dostaje pelny opis. Moze byc szeroki, bo za duzo
+        kosztuje tylko tokeny. Bez niego narzedzie jest na krotkiej liscie i model siega po nie runde pozniej.
+        short: 2-5 slow na te liste, bez niego idzie pierwsze zdanie opisu.
         """
         def decorator(func: ToolCallable) -> ToolCallable:
             self._tools[name] = func
+            self._triggers[name] = trigger
+            self._shorts[name] = short or description.partition(". ")[0]
             schema = {
                 "type": "function",
                 "function": {
@@ -176,9 +197,35 @@ class ToolRegistry:
     def schema(self, name: str) -> dict[str, Any]:
         return next(schema for schema in self._schemas if schema["function"]["name"] == name)
 
-    def schemas(self, *, without: Collection[str] = ()) -> list[dict[str, Any]]:
-        """Wszystkie narzedzia poza wymienionymi; o uzyciu decyduje model na podstawie opisow."""
-        return [schema for schema in self._schemas if schema["function"]["name"] not in without]
+    def select(self, text: str, *, without: Collection[str] = ()) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Narzedzia pasujace do wiadomosci i cala reszta, ktora model dostaje tylko jako krotka liste."""
+        folded = fold(text)
+        fitting, spare = [], []
+        for schema in self._schemas:
+            name = schema["function"]["name"]
+            if name not in without:
+                (fitting if re.search(self._triggers[name], folded) else spare).append(schema)
+        return fitting, spare
+
+    def more_tools(self, spare: list[dict[str, Any]]) -> dict[str, Any]:
+        """Narzedzie, ktorym model dobiera pelny opis czegos z krotkiej listy.
+
+        Lista ma numery zamiast nazw, bo wywolanie narzedzia spoza zapytania groq odrzuca bledem.
+        """
+        listed = "; ".join(f"{number}. {self._shorts[schema['function']['name']]}" for number, schema in enumerate(spare, 1))
+        return {
+            "type": "function",
+            "function": {
+                "name": MORE_TOOLS,
+                "description": f"Daje ci narzędzie z listy, gdy żadne inne nie pasuje do prośby. {listed}",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"numer": {"type": "integer"}},
+                    "required": ["numer"],
+                    "additionalProperties": False,
+                },
+            },
+        }
 
     def summaries(self) -> list[str]:
         """Pierwsze zdania opisow, czyli co bot umie."""
@@ -214,6 +261,7 @@ def create_default_tools() -> ToolRegistry:
 
     @registry.register(
         name="search_web",
+        trigger=r"",
         description=(
             "Szuka w internecie. "
             "Użyj, gdy ktoś pyta o fakt, osobę, newsa, wynik, cenę albo premierę, których nie jesteś pewien: „opowiedz o Tusku”, „co tam w Sejmie”. "
@@ -276,6 +324,8 @@ def create_default_tools() -> ToolRegistry:
 
     @registry.register(
         name="wikipedia_lookup",
+        short="hasło z Wikipedii",
+        trigger=r"\b(?:kim\b|czym\b|co (?:to|znaczy|oznacza)|kto (?:to|byl)|(?:wy|ob)jasni|(?:wy)?tlumacz|definicj|wiki|opowiedz|histori)",
         description=(
             "Streszcza hasło z Wikipedii. "
             "Użyj przy: „kto to był Piłsudski”, „wytłumacz fotosyntezę”. "
@@ -329,6 +379,11 @@ def create_default_tools() -> ToolRegistry:
 
     @registry.register(
         name="get_weather",
+        short="pogoda i prognoza",
+        trigger=(
+            r"\b(?:pogod|prognoz|deszcz|(?:po)?pada\b|padal|(?:u|na)?leje\b|lalo\b|lac\b|snieg|temperatur|stopni|ciepl|zimn|mroz|(?:z)?marzn"
+            r"|goraco|upal|burz|wiatr|wieje|slon(?:ce|eczn)|parasol|kurtk|czapk|jutr|pojutrz|weekend|na dworze|na zewnatrz|na polu)"
+        ),
         description=(
             "Podaje aktualną pogodę oraz prognozę na dziś, jutro i pojutrze. "
             "Użyj też, gdy słowo „pogoda” nie pada: „leje u was?”, „brać kurtkę?”, „jak na jutro i pojutrze?”."
@@ -354,6 +409,8 @@ def create_default_tools() -> ToolRegistry:
 
     @registry.register(
         name="sprawdz_krypto",
+        short="kurs krypto",
+        trigger=r"\b(?:krypt|bit(?:ek|k|coin)|btc|eth|doge|solan|sol\b|xrp|coin|kurs|token)",
         description=(
             "Podaje kurs kryptowaluty. "
             "Użyj przy: „po ile bitek”, „doge rośnie?”. "
@@ -402,6 +459,8 @@ def create_default_tools() -> ToolRegistry:
 
     @registry.register(
         name="bilard_stats",
+        short="wyniki bilarda",
+        trigger=r"\b(?:bilard|bil[aey]?\b|kij|stol|ranking|mecz|krol|kranus|(?:za)?gra(?:l|ja|li)|wymiat|wygr|przegr|ogra)",
         description=(
             "Podaje wyniki i ranking bilarda ekipy (Kranus Pro). "
             "Użyj przy: „kto wymiata w bila”, „kto dziś grał”."
@@ -478,6 +537,8 @@ def create_default_tools() -> ToolRegistry:
 
     @registry.register(
         name="filmweb_ostatnie_filmy",
+        short="oceny z Filmwebu",
+        trigger=r"\b(?:filmweb|film|serial|(?:o|obe)?glada|ocen)",
         description=(
             "Pokazuje ostatnie oceny z Filmwebu. "
             "Użyj przy: „zobacz, co oglądał jan123”. "

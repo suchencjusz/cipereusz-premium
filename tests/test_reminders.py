@@ -317,9 +317,13 @@ class TestReminders(unittest.IsolatedAsyncioTestCase):
                     self.channel, GUILD, target_id=10, target_name="Zenobi", prompt="x",
                     message_text="przypomnij mi za 15min", topic="przypomnij mi za 15min", mentioned=mentioned,
                 )
-                offered = {schema["function"]["name"] for schema in generate.call_args.kwargs["tools"]}
+                fitting, spare = (
+                    {schema["function"]["name"] for schema in generate.call_args.kwargs[key]} for key in ("tools", "spare_tools")
+                )
+                self.assertEqual(fitting & REMINDER_TOOLS, expected)
+                # bez oznaczenia nie ma ich nawet na krotkiej liscie; reszta jest zawsze, mem tylko z obrazkiem
+                offered = fitting | spare
                 self.assertEqual(offered & REMINDER_TOOLS, expected)
-                # reszta jest zawsze, bez slow kluczowych; mem tylko z obrazkiem
                 self.assertLessEqual({"search_web", "get_weather", "statystyki_czatu", "duch"}, offered)
                 self.assertNotIn("make_meme", offered)
                 self.assertEqual(bool(draft.note), bool(mentioned))

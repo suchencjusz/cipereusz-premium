@@ -101,6 +101,9 @@ class VoiceMixin:
         if member.bot and not own:
             return
 
+        if not own and before.channel != after.channel:
+            await self._log_voice(member.guild)
+
         session = self.voice_sessions.get(member.guild.id)
         if session is None or session.voice_client is None:
             return

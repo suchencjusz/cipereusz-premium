@@ -31,10 +31,11 @@ from .common import _now, _now_local
 log = logging.getLogger(__name__)
 
 _HELP_GROUPS = (
-    ("rozmowa i pamięć", ("pomoc", "pamiec", "tryb", "raport", "radio", "sponsor", "dolacz", "wyjdz")),
+    ("rozmowa i pamięć", ("pomoc", "pamiec", "tryb", "raport", "radio", "sponsor")),
     ("archiwum i słowa", (
         "kod", "duch", "slownik", "epidemia", "cmentarz", "gramatyka", "rytm", "detonator", "sejsmograf", "kosmos", "sobowtor",
     )),
+    ("głosowy", ("glosowy", "dolacz", "wyjdz")),
     ("stan bota", ("status", "mysli", "api")),
     ("obrazki", ("anomalia", "ewolucja")),
     ("admin", (

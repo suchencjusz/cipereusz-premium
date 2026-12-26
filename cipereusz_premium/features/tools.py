@@ -7,6 +7,7 @@ from typing import Any
 from ..memes import ANIMATIONS, DEFAULT_FONT, EFFECTS, FONTS
 from ..reminders import EXAMPLES
 from .common import _EFFECT_LIST, _FONT_LIST, _tool_context
+from .reminders import REMIND_TRIGGER
 
 _ARCHIVE_OFF = "archiwum czatu jest wyłączone, więc nie ma z czego policzyć"
 
@@ -15,6 +16,8 @@ class ToolsMixin:
     def _register_tools(self) -> None:
         @self.tools.register(
             name="ping_target",
+            short="oznacz rozmówcę teraz",
+            trigger=rf"{REMIND_TRIGGER}|\bzaczep",
             description=(
                 "Oznacza rozmówcę od razu. "
                 "Użyj przy: „oznacz mnie”, „zawołaj mnie”. "
@@ -35,6 +38,11 @@ class ToolsMixin:
 
         @self.tools.register(
             name="przypomnij",
+            short="przypomnienie na później",
+            trigger=(
+                rf"{REMIND_TRIGGER}|\b(?:napisz|daj|powiedz|odezwij)\b.*\b(?:mi|mnie|nam)\b|\b(?:nie|za)?pamieta"
+                r"|\bza\s+(?:\S+\s+)?(?:min|godz|kwadrans|pol|dzien|dni|tydz|tygod|miesi|chwil)|\b(?:jak|gdy|kiedy) (?:bed|wejd|zbier)"
+            ),
             description=(
                 "Zapisuje przypomnienie z pingiem na później albo na chwilę, gdy na głosowym zbierze się tylu ludzi. "
                 "Użyj przy: „za godzinę napisz mi, że obiad”, „krzyknij, jak będą 4 osoby”. "
@@ -61,6 +69,8 @@ class ToolsMixin:
 
         @self.tools.register(
             name="lista_przypomnien",
+            short="lista i kasowanie przypomnień",
+            trigger=r"przypom|\b(?:ustawi|zapisan|zaplanowan|na pozniej|(?:s|wy)?kasuj|usun|anuluj|wywal|odwolaj)",
             description=(
                 "Pokazuje albo kasuje przypomnienia rozmówcy. "
                 "Użyj przy: „co mam ustawione”, „wywal to o obiedzie”. "
@@ -85,6 +95,11 @@ class ToolsMixin:
 
         @self.tools.register(
             name="statystyki_czatu",
+            short="kto ile pisze, kiedy, ile razy padło słowo",
+            trigger=(
+                r"\b(?:statyst|(?:naj)*aktywn|najwiecej|najmniej|najbardziej|najczesciej|ile\b|jak czesto|pis(?:ze|al|za)|napisa"
+                r"|(?:na|roz)?(?:wij|gad)|spam|slow[oa]|o ktorej|godzin|wiadomosci|dym|czat|zyje)"
+            ),
             description=(
                 "Liczy, kto ile pisze, o której i jak często pada słowo. "
                 "Użyj przy: „kto tu najwięcej nawija”, „o której żyjemy”. "
@@ -119,6 +134,8 @@ class ToolsMixin:
 
         @self.tools.register(
             name="sejsmograf",
+            short="wybuchy pisania i trzęsienia ziemi",
+            trigger=r"\b(?:sejsmo|wstrzas|(?:za)?trzes|trzesl|epicentr|magnitud|dym|wybuch|gorac|awantur|inb)",
             description=(
                 "Pokazuje nagłe wybuchy pisania z ostatniej doby i prawdziwe trzęsienia ziemi. "
                 "Użyj przy: „trzęsło dzisiaj?”, „kiedy był największy dym”."
@@ -149,6 +166,8 @@ class ToolsMixin:
 
         @self.tools.register(
             name="duch",
+            short="dawny dzień podobny do dziś",
+            trigger=r"\b(?:duch|seans|wywolaj|(?:podobn|dawn|tak)\w* (?:dzien|dni))",
             description=(
                 "Znajduje dawny dzień czatu podobny do dzisiejszego i mówi, co było potem. "
                 "Użyj przy: „wywołaj ducha”, „był już taki dzień?”."
@@ -164,6 +183,11 @@ class ToolsMixin:
 
         @self.tools.register(
             name="epidemia",
+            short="kto zaczął używać słowa",
+            trigger=(
+                r"\b(?:epidemi|slow[oa]|slowk|wymysl|zaraz|rozprzestrz|rozniosl|wziel[oai]"
+                r"|(?:kto|od kogo)\b.*\b(?:pierwsz|zacz))|\bpierwsz\w* (?:uzyl|napisal|powiedzial)|\bskad\b"
+            ),
             description=(
                 "Sprawdza, kto pierwszy użył słowa na czacie i jak przeszło na kolejne osoby i kanały. "
                 "Użyj przy: „kto wymyślił essa”, „od kogo się wzięło to słowo”. "
@@ -186,6 +210,8 @@ class ToolsMixin:
 
         @self.tools.register(
             name="ewolucja",
+            short="ewolucja obrazków",
+            trigger=r"\b(?:ewoluc|mutant|mutac|pokolen|skrzyzow|krzyzow|glosow|glosach|obraz)",
             description=(
                 "Mówi, jak idzie ewolucja obrazków: które pokolenie, kto prowadzi w głosach i z czyich obrazków powstał. "
                 "Użyj przy: „jak tam ewolucja”, „który mutant wygrywa”. "
@@ -202,6 +228,8 @@ class ToolsMixin:
 
         @self.tools.register(
             name="send_image",
+            short="wyślij obrazek albo gif",
+            trigger=r"\b(?:gif|obraz|zdjec|fot[koe]|mem|wrzuc|wyslij|pokaz|zapoda|daj|dawaj|smieszn|kot)",
             description=(
                 "Wysyła gotowy obrazek z serwera albo losowy gif. "
                 "Użyj przy: „pokaż jakiegoś kota”, „zapodaj coś śmiesznego”. "

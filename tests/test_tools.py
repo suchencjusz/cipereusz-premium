@@ -3,8 +3,8 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from cipereusz_premium.tools import create_default_tools
-from cipereusz_premium.tools_bench import CASES, offered_tools
+from cipereusz_premium.tools import create_default_tools, picked_tool
+from cipereusz_premium.tools_bench import CASES, offered_tools, used_tools
 
 
 def matches_page(*rows: tuple[str, str]) -> str:
@@ -17,9 +17,50 @@ def matches_page(*rows: tuple[str, str]) -> str:
     return f"<table><thead>{head}</thead><tbody>{cells}</tbody></table>"
 
 
+def names(schemas: list[dict]) -> set[str]:
+    return {schema["function"]["name"] for schema in schemas}
+
+
+def all_tools() -> list[dict]:
+    fitting, spare = offered_tools("")
+    return [*fitting, *spare]
+
+
+class TestToolChoice(unittest.TestCase):
+    def test_every_question_gets_its_tool_in_the_first_round(self) -> None:
+        for text, expected in CASES.items():
+            fitting, spare = offered_tools(text)
+            with self.subTest(text=text):
+                self.assertLessEqual(expected, names(fitting))
+                # nic nie ginie: czego nie ma w calosci, to jest na krotkiej liscie
+                self.assertEqual(names(fitting) | names(spare), names(all_tools()))
+                self.assertFalse(names(fitting) & names(spare))
+
+    def test_chatter_carries_only_the_search(self) -> None:
+        for text in ("jaki jesteś głupi", "co tam mordo", "nudzi mi się", "dzięki, idę spać"):
+            with self.subTest(text=text):
+                self.assertEqual(names(offered_tools(text)[0]), {"search_web"})
+
+    def test_tool_without_trigger_waits_on_the_list(self) -> None:
+        registry = create_default_tools()
+        registry.register(name="nowe", description="Robi nowe. Użyj przy: „nowe”.")(lambda _args: "ok")
+        spare = registry.select("nowe")[1]
+        self.assertIn("nowe", names(spare))
+        self.assertIn(f"{len(spare)}. Robi nowe", registry.more_tools(spare)["function"]["description"])
+
+    def test_short_list_numbers_lead_to_tools(self) -> None:
+        spare = offered_tools("siema")[1]
+        for number, schema in enumerate(spare, 1):
+            self.assertIs(picked_tool(spare, {"numer": str(number)}), schema)
+        for wrong in ({}, {"numer": 0}, {"numer": -1}, {"numer": len(spare) + 1}, {"numer": "x"}):
+            self.assertIsNone(picked_tool(spare, wrong))
+        call = SimpleNamespace(function=SimpleNamespace(name="wez_narzedzie", arguments='{"numer": 2}'))
+        self.assertEqual(used_tools([call], spare), {spare[1]["function"]["name"]})
+
+
 class TestToolDescriptions(unittest.TestCase):
     def test_every_tool_says_what_it_does_and_when_to_use_it(self) -> None:
-        for schema in offered_tools():
+        for schema in all_tools():
             function = schema["function"]
             with self.subTest(name=function["name"]):
                 self.assertRegex(function["description"], r"^[A-Z][^„]+\. Użyj.*„.+”")
@@ -30,8 +71,7 @@ class TestToolDescriptions(unittest.TestCase):
         self.assertFalse([text for text in summaries if "Użyj" in text])
 
     def test_bench_covers_every_offered_tool(self) -> None:
-        names = {schema["function"]["name"] for schema in offered_tools()}
-        self.assertEqual(set().union(*CASES.values()), names)
+        self.assertEqual(set().union(*CASES.values()), names(all_tools()))
 
 
 class TestToolResults(unittest.IsolatedAsyncioTestCase):

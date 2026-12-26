@@ -70,8 +70,10 @@ docker compose run --rm cipereusz-premium python -m cipereusz_premium.compare
 
 ## Test wyboru narzedzi
 
-Ok. 30 potocznych zdan na prawdziwym modelu, domyslnie `OPENROUTER_MODEL`. Narzedzi nie uruchamia, tylko sprawdza, ktore model wybral:
+Ok. 30 potocznych zdan na prawdziwym modelu, domyslnie `OPENROUTER_MODEL`. Narzedzi nie uruchamia, tylko sprawdza, ktore model wybral, i podaje srednia liczbe tokenow wejscia:
 
 ```bash
 docker compose run --rm cipereusz-premium python -m cipereusz_premium.tools_bench
 ```
+
+Nowe narzedzie w `register(...)`: `trigger` to slowa, przy ktorych model od razu dostaje pelny opis, a `short` to 2-5 slow na krotka liste, z ktorej model moze je sam dobrac. Do `CASES` w `tools_bench.py` trzeba dopisac przykladowe zdanie.

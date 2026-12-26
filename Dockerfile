@@ -7,11 +7,12 @@ WORKDIR /src
 RUN curl -fsSLo ffmpeg.tar.xz "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz" \
     && echo "${FFMPEG_SHA256}  ffmpeg.tar.xz" | sha256sum -c \
     && tar -xf ffmpeg.tar.xz --strip-components=1
-# wejscie: wav (piper) i mp3 (edge-tts), wyjscie: surowe pcm; filtry zostaja wszystkie
+# wejscie: wav (piper), mp3 (edge-tts) i ogg (nagrania do stt_bench), wyjscie: surowe pcm; filtry zostaja wszystkie
 RUN ./configure --disable-autodetect --disable-x86asm --disable-doc --disable-debug --disable-network \
         --disable-ffplay --disable-ffprobe --disable-avdevice --disable-everything --enable-filters \
-        --enable-protocol=file,pipe --enable-demuxer=wav,mp3 --enable-parser=mpegaudio \
-        --enable-decoder=pcm_s16le,mp3,mp3float --enable-encoder=pcm_s16le --enable-muxer=pcm_s16le \
+        --enable-protocol=file,pipe --enable-demuxer=wav,mp3,ogg --enable-parser=mpegaudio,opus,vorbis \
+        --enable-decoder=pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le,mp3,mp3float,opus,vorbis \
+        --enable-encoder=pcm_s16le --enable-muxer=pcm_s16le \
     && make -j"$(nproc)" ffmpeg \
     && strip ffmpeg
 

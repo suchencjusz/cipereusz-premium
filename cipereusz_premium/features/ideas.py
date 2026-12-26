@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
+from collections import Counter
+from datetime import datetime
 from typing import Any
 
 import discord
@@ -23,7 +25,7 @@ from ..ideas import (
 from ..jobs import tracked
 from ..llm import NoModelError
 from ..text import truncate_words
-from .common import _BUSY_REPLY, _NO_MODEL, _now_local
+from .common import _BUSY_REPLY, _NO_MODEL, _get_local_tz, _now, _now_local
 
 log = logging.getLogger(__name__)
 
@@ -31,6 +33,8 @@ log = logging.getLogger(__name__)
 _IDEAS_NON_STOP_MAX = 100
 # tyle ostatnich par dane/obliczenie bot pamieta, zeby ich nie powtarzac
 _HISTORY_MAX = 200
+# z tylu ostatnich dni model dostaje liczby o serwerze
+_FACTS_DAYS = 30
 
 
 class IdeasMixin:
@@ -123,7 +127,7 @@ class IdeasMixin:
             key = f"ideas_used:{guild_id}"
             history = json.loads(await self.memory.get_setting(key) or "[]")
             pairs = pick(history)
-            request = build_request(memories, self._abilities(), known, describe(pairs))
+            request = build_request(memories, self._abilities(), known, describe(pairs), await self._server_facts(guild_id))
             script = await self.llm.write_script(
                 IDEAS_PROMPT, request, _IDEAS_MAX_TOKENS, patient=True, background=background, cloud=not background
             )
@@ -138,6 +142,33 @@ class IdeasMixin:
             *(f"- {summary}" for summary in self.tools.summaries()),
             *(f"- /{name}: {about}" for name, about in commands if not about.startswith("(admin)")),
         ])
+
+    async def _server_facts(self, guild_id: int) -> str:
+        """Ile czego jest na serwerze, zeby pomysly pasowaly do prawdziwych danych; nazwy tylko publicznych kanalow."""
+        facts = []
+        since = _now().timestamp() - _FACTS_DAYS * 86400
+        if self.archive.is_open:
+            count, first, _last = await self.archive.summary(guild_id)
+            if first is not None:
+                facts.append(f"archiwum czatu: {count} wiadomości od {datetime.fromtimestamp(first, _get_local_tz()):%d.%m.%Y}")
+            traffic = await self.archive.traffic(guild_id, since, since)
+            if traffic:
+                people = {entry.author_id for entry in traffic}
+                facts.append(f"ostatnie {_FACTS_DAYS} dni: {sum(entry.recent for entry in traffic)} wiadomości od {len(people)} osób")
+            guild = self.get_guild(guild_id)
+            busy: Counter[str] = Counter()
+            for entry in traffic:
+                channel = guild.get_channel(entry.channel_id) if guild is not None else None
+                if channel is not None and channel.permissions_for(guild.default_role).view_channel:
+                    busy[f"#{channel.name}"] += entry.recent
+            if busy:
+                facts.append("najżywsze kanały: " + ", ".join(f"{name} ({count})" for name, count in busy.most_common(6)))
+            hours = len(await self.archive.voice_hours(guild_id, since))
+            facts.append(f"godziny z co najmniej trzema osobami na głosowym w ostatnie {_FACTS_DAYS} dni: {hours}")
+        if self.gallery.is_open:
+            pictures = await self.gallery.recent(guild_id, _FACTS_DAYS)
+            facts.append(f"obrazki z ostatnich {_FACTS_DAYS} dni: {len(pictures)}")
+        return "\n".join(f"- {fact}" for fact in facts)
 
     async def _show_ideas(
         self, ctx: Any, ideas: list[tuple[int, str, str, str]], empty: str = "brak pomysłów, wymyśl nowe przez /wymysl"

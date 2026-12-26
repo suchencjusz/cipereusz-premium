@@ -195,6 +195,11 @@ class ToolsMixin:
 
         @self.tools.register(
             name="symbioza",
+            short="co i kto trzyma się razem albo mija",
+            trigger=(
+                r"\b(?:symbio|alergi|unika|mija|laczy|kojarz|naduzyw|trzyma|kumpl|pasuje|w parze|obok|"
+                r"z kim|z jakimi slow)"
+            ),
             description=(
                 "Sprawdza, które słowa padają obok danego słowa i kto go nadużywa albo unika, a bez słowa: kto z kim gada, a kto się mija. "
                 "Użyj przy: „z czym się u nas łączy kebab”, „kto z kim się tu trzyma”. "

@@ -36,6 +36,7 @@ from .features.archive import ArchiveMixin
 from .features.chat import ChatMixin
 from .features.cosmos import CosmosMixin
 from .features.double import DoubleMixin
+from .features.echo import EchoMixin
 from .features.epidemic import EpidemicMixin
 from .features.evolution import EvolutionMixin
 from .features.ideas import IdeasMixin
@@ -75,6 +76,7 @@ class CipekBot(
     SeanceMixin,
     RhythmMixin,
     SeismoMixin,
+    EchoMixin,
     CosmosMixin,
     DoubleMixin,
     EpidemicMixin,
@@ -198,6 +200,7 @@ class CipekBot(
         self._register_seance_commands()
         self._register_rhythm_commands()
         self._register_seismo_commands()
+        self._register_echo_commands()
         self._register_cosmos_commands()
         self._register_double_commands()
         self._register_epidemic_commands()

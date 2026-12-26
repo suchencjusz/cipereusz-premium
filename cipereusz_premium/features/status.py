@@ -35,6 +35,7 @@ _HELP_GROUPS = (
     ("archiwum i słowa", (
         "kod", "duch", "slownik", "epidemia", "cmentarz", "gramatyka", "rytm", "detonator", "sejsmograf", "kosmos", "sobowtor",
     )),
+    ("kanały głosowe", ("echo",)),
     ("stan bota", ("status", "mysli", "api")),
     ("obrazki", ("anomalia", "ewolucja")),
     ("admin", (

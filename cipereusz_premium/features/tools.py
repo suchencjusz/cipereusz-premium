@@ -186,7 +186,8 @@ class ToolsMixin:
             name="echo_glosowego",
             description=(
                 "Sprawdza, czy posiadówka na głosowym nakręca następne, czy zabawa gaśnie. "
-                "Użyj przy: „nakręcamy się na głosowym?”."
+                "Użyj przy: „nakręcamy się na głosowym?”. "
+                "Nie do pytań, kto ile siedzi."
             ),
             short="czy posiadówki się nakręcają",
             trigger=r"\b(?:glosow|posiadow|posied|nakrec|echo)",

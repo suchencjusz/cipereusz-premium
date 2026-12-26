@@ -557,6 +557,7 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.addAsyncCleanup(self.bot.archive.close)
+        self.addAsyncCleanup(self.bot.voicelog.close)
         self.bot.sync_commands = mock.AsyncMock()
 
         def fails_once(real):

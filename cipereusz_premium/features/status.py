@@ -32,9 +32,8 @@ log = logging.getLogger(__name__)
 
 _HELP_GROUPS = (
     ("rozmowa i pamięć", ("pomoc", "pamiec", "tryb", "raport", "radio", "sponsor")),
-    ("archiwum i słowa", (
-        "kod", "duch", "slownik", "epidemia", "cmentarz", "gramatyka", "rytm", "detonator", "sejsmograf", "kosmos", "sobowtor",
-    )),
+    ("słowa i osoby", ("kod", "slownik", "epidemia", "symbioza", "cmentarz", "gramatyka")),
+    ("archiwum", ("duch", "rytm", "detonator", "sejsmograf", "kosmos", "sobowtor")),
     ("stan bota", ("status", "mysli", "api")),
     ("głosowy", ("glosowy", "echo", "dolacz", "wyjdz")),
     ("obrazki", ("anomalia", "ewolucja")),

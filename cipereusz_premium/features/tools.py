@@ -245,6 +245,32 @@ class ToolsMixin:
             return await self._epidemic_facts(context, str(args.get("slowo") or ""))
 
         @self.tools.register(
+            name="symbioza",
+            short="co i kto trzyma się razem albo mija",
+            trigger=(
+                r"\b(?:symbio|alergi|unika|mija|laczy|kojarz|naduzyw|trzyma|kumpl|pasuje|w parze|obok|"
+                r"z kim|z jakimi slow)"
+            ),
+            description=(
+                "Sprawdza, które słowa padają obok danego słowa i kto go nadużywa albo unika, a bez słowa: kto z kim pisze na czacie, a kto się mija. "
+                "Użyj przy: „z czym się u nas łączy kebab”, „kto z kim tu najczęściej pisze”. "
+                "Nie do pytań o głosowy, ani kto słowo wymyślił."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {"slowo": {"type": "string", "description": "jedno slowo; puste, gdy pytanie jest o pary osob"}},
+                "additionalProperties": False,
+            },
+        )
+        async def symbioza(args: dict[str, Any]) -> str:
+            context = _tool_context.get()
+            if context is None or getattr(context.channel, "guild", None) is None:
+                return "to dziala tylko na serwerze"
+            if not self.archive.is_open:
+                return _ARCHIVE_OFF
+            return await self._symbiosis_facts(context, str(args.get("slowo") or ""))
+
+        @self.tools.register(
             name="ewolucja",
             short="ewolucja obrazków",
             trigger=r"\b(?:ewoluc|mutant|mutac|pokolen|skrzyzow|krzyzow|glosow|glosach|obraz)",

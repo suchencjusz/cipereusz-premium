@@ -155,6 +155,8 @@ class ToolsMixin:
                 "Sprawdza, czy posiadówka na głosowym nakręca następne, czy zabawa gaśnie. "
                 "Użyj przy: „nakręcamy się na głosowym?”."
             ),
+            short="czy posiadówki się nakręcają",
+            trigger=r"\b(?:glosow|posiadow|posied|nakrec|echo)",
         )
         async def echo_glosowego(_args: dict[str, Any]) -> str:
             context = _tool_context.get()

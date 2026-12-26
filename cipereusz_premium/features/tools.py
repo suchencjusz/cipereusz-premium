@@ -134,6 +134,8 @@ class ToolsMixin:
 
         @self.tools.register(
             name="glosowy",
+            short="kto ile siedzi na głosowym",
+            trigger=r"\b(?:glosow|kanal|voice|siedz|(?:prze|po)siad|posiedz|kisn|kisi|(?:po)?gada|z kim\b|csv|html)",
             description=(
                 "Mówi, kto ile siedzi na głosowym, kto z kim, kto jest tam teraz i jakie są rekordy. "
                 "Użyj przy: „kto najwięcej przesiaduje na głosowym”, „z kim gada Zenek”. "

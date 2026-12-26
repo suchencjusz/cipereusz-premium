@@ -59,7 +59,7 @@ class RemindersMixin:
             raise BadWhen(f"masz już {_MAX_PER_AUTHOR} przypomnień, najpierw jakieś skasuj")
         return await self.memory.add_reminder(
             guild_id, channel_id, author_id, user_id,
-            truncate_words(drop_raw_mentions(text), _TEXT_MAX_CHARS),
+            truncate_words(" ".join(drop_raw_mentions(text).split()), _TEXT_MAX_CHARS),
             parsed.at.timestamp() if parsed.at is not None else None, parsed.people,
         )
 

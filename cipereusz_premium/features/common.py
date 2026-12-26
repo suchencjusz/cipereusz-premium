@@ -17,6 +17,7 @@ from ..gallery import Picture
 from ..llm import NoModelError
 from ..memes import EFFECTS, FONTS
 from ..memory import LoreEntry
+from ..text import split_message
 
 
 def _now() -> datetime:
@@ -48,7 +49,6 @@ def _is_image_attachment(attachment: discord.Attachment) -> bool:
 
 # ile znakow jednej wiadomosci trafia do kontekstu rozmowy
 _TURN_MAX_CHARS = 250
-_PROACTIVE_MAX_TOKENS = 120
 _NO_MODEL = (APIError, NoModelError, TimeoutError)
 _BUSY_REPLY = "za dużo was naraz i zabrakło mi tchu, zapytaj jeszcze raz za minutę"
 _ARCHIVE_MAX_BYTES = 25 * 1024 * 1024
@@ -117,3 +117,10 @@ class Draft:
         ping = f"<@{self.ping_user_id}>" if self.ping_user_id is not None else ""
         line = " ".join(part for part in (ping, self.text, self.image_url) if part)
         return "\n".join(part for part in (line, self.note) if part)
+
+    async def send(self, send: Callable[..., Awaitable[Any]], lead: str = "", **kwargs: Any) -> None:
+        """Wysyla calosc przez send() albo reply(); tekst ponad limit discorda idzie w kilku wiadomosciach."""
+        first, *rest = split_message(lead + self.content) or [""]
+        await send(first, **kwargs, **self.files)
+        for chunk in rest:
+            await send(chunk, **kwargs)

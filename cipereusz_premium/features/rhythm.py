@@ -14,7 +14,7 @@ from discord.ext import bridge
 from .. import rhythm
 from ..archive import Silence
 from ..text import truncate_words, worth_learning
-from .common import _PROACTIVE_MAX_TOKENS, _get_local_tz, _now, _now_local
+from .common import _get_local_tz, _now, _now_local
 
 log = logging.getLogger(__name__)
 
@@ -162,9 +162,8 @@ class RhythmMixin:
                 "nikogo nie oznaczaj i nie zgaduj, co się komu stało]"
             ),
             temperature=0.95,
-            max_tokens=_PROACTIVE_MAX_TOKENS,
         )
         if draft.text:
-            await channel.send(draft.text)
+            await draft.send(channel.send)
         log.info("rytm: gildia=%s pora %s minela bez niczego", guild.id, slot.name)
         return bool(draft.text)

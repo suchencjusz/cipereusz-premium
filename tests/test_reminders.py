@@ -226,11 +226,11 @@ class TestReminders(unittest.IsolatedAsyncioTestCase):
             "spinguj @Klakson za 15min o herbacie",
             ("przypomnij", '{"kiedy":"za 15min","kogo":"@Klakson","co":"herbata"}'), "Dobra.", mentions=(BOT, KLAKSON),
         )
-        self.assertRegex(reply, r"^dobra\n⏰ Klakson dostanie ping <t:\d+:f> \(<t:\d+:R>\)$")
+        self.assertRegex(reply, r"^Dobra\.\n⏰ Klakson dostanie ping <t:\d+:f> \(<t:\d+:R>\)$")
         saved = (await self.bot.memory.get_reminders(GUILD))[0]
         self.assertEqual((saved.author_id, saved.user_id, saved.text), (10, 20, "herbata"))
         # potwierdzenie nie uczy modelu zmyslac nastepnych
-        self.assertEqual(self.bot._turn_text(make_message(2, BOT, reply, self.channel)), "dobra")
+        self.assertEqual(self.bot._turn_text(make_message(2, BOT, reply, self.channel)), "Dobra.")
 
     async def test_unknown_person_saves_nothing(self) -> None:
         reply = await self.chat(

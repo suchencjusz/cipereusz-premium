@@ -52,7 +52,6 @@ class BotConfig:
     memory_batch_size: int
     memory_recent_messages: int
     context_messages: int
-    mention_reply_limit: int
     admin_user_id: int
     allowed_bot_id: int
     allowed_bot_ping_chance: float
@@ -181,7 +180,6 @@ def load_config() -> BotConfig:
         memory_batch_size=int(os.getenv("MEMORY_BATCH_SIZE", "20")),
         memory_recent_messages=int(os.getenv("MEMORY_RECENT_MESSAGES", "24")),
         context_messages=max(2, int(os.getenv("CONTEXT_MESSAGES", "15"))),
-        mention_reply_limit=int(os.getenv("MENTION_REPLY_LIMIT", "400")),
         admin_user_id=int(os.getenv("ADMIN_USER_ID", "321309474667233284")),
         allowed_bot_id=int(os.getenv("BOT_PING_ID", "1437781243751301264")),
         allowed_bot_ping_chance=bot_ping_chance,

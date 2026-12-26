@@ -106,9 +106,9 @@ async def main() -> None:
             }
             try:
                 if provider == "openrouter":
-                    response = await ask_openrouter(client, model, 220, **kwargs)
+                    response = await ask_openrouter(client, model, 800, **kwargs)
                 else:
-                    response = await client.chat.completions.create(model=model, **groq_options(model, 220), **kwargs)
+                    response = await client.chat.completions.create(model=model, **groq_options(model, 800), **kwargs)
                 used = {call.function.name for call in response.choices[0].message.tool_calls or []}
             except Exception as exc:
                 failed += 1

@@ -72,10 +72,10 @@ async def main() -> None:
             started = time.monotonic()
             try:
                 if provider == "openrouter":
-                    response = await ask_openrouter(client, model, 220, messages=messages, temperature=0.85)
+                    response = await ask_openrouter(client, model, 800, messages=messages, temperature=0.85)
                 else:
                     response = await client.chat.completions.create(
-                        model=model, messages=messages, temperature=0.85, **groq_options(model, 220)
+                        model=model, messages=messages, temperature=0.85, **groq_options(model, 800)
                     )
                     check_response(response)
                 reply = clean_reply(response.choices[0].message.content)

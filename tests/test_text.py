@@ -19,11 +19,13 @@ from cipereusz_premium.text import (
 class TestCleanReply(unittest.TestCase):
     def test_keeps_style_and_protected_tokens(self) -> None:
         cases = {
-            "*Łapie się za serce* no dobra, dobra 💀.": "*łapie się za serce* no dobra, dobra 💀",
-            "Masz <:KEKW_pl:123456789012345678> Elo": "masz <:KEKW_pl:123456789012345678> elo",
-            "Patrz https://tenor.com/view/Cat_Dance-AbC": "patrz https://tenor.com/view/Cat_Dance-AbC",
-            "cipek: No i co?!": "no i co",
-            "<think>hmm</think>\"Dupa.\"": "dupa",
+            "*Łapie się za serce* no dobra, dobra 💀.": "*Łapie się za serce* no dobra, dobra 💀.",
+            "Masz <:KEKW_pl:123456789012345678> Elo": "Masz <:KEKW_pl:123456789012345678> Elo",
+            "Patrz https://tenor.com/view/Cat_Dance-AbC": "Patrz https://tenor.com/view/Cat_Dance-AbC",
+            "cipek: No i co?!": "No i co?!",
+            "**Cipereusz:** *wzdycha* no": "*wzdycha* no",
+            "Pierwsza linia.\n\n- druga": "Pierwsza linia.\n\n- druga",
+            "<think>hmm</think>\"Dupa.\"": "Dupa.",
             "*wzdycha*": "*wzdycha*",
         }
         for raw, expected in cases.items():

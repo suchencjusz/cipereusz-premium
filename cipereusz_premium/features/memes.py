@@ -20,7 +20,6 @@ from .common import (
     _ARCHIVE_MAX_BYTES,
     _EFFECT_LIST,
     _FONT_LIST,
-    _PROACTIVE_MAX_TOKENS,
     Draft,
     ToolContext,
     _is_image_attachment,
@@ -292,7 +291,6 @@ class MemesMixin:
             ),
             image_bytes=seen,
             temperature=0.95,
-            max_tokens=_PROACTIVE_MAX_TOKENS,
         )
         font, animation, effect, text = parse_meme_line(draft.text)
         context = ToolContext(guild_id, channel.id, user_id, pictures={picture.id: picture})

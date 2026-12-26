@@ -81,6 +81,13 @@ class TestBuildPersona(unittest.TestCase):
         self.assertIn("niepełnoletnich", build_persona("siema", now=self.night))
         self.assertIn("ktoś ma dość", build_persona("przestań już", now=self.night))
 
+    def test_topol_owes_money_day_and_night(self) -> None:
+        for now in (self.day, self.night):
+            for text in ("oddaj długi", "nie mam pieniędzy", "pożycz stówę", "robota na budowie", "wisisz mi piwo"):
+                with self.subTest(now=now, text=text):
+                    self.assertIn("ksywie Topol", build_persona(text, now=now))
+            self.assertNotIn("ksywie Topol", build_persona("lubię wisienki", now=now))
+
     def test_admin_can_force_a_mode(self) -> None:
         self.addCleanup(force_mode, "auto")
         tz = ZoneInfo(TIMEZONE)

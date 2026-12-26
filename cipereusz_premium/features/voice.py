@@ -156,7 +156,7 @@ class VoiceMixin:
             return
 
         self.channel_history[channel.id].append(ChatTurn(heard_at, name, text, False))
-        await channel.send(f"> {name}: {discord.utils.escape_mentions(text)}\n{draft.content}", **draft.files)
+        await draft.send(channel.send, lead=f"> {name}: {discord.utils.escape_mentions(text)}\n")
         await self._mark_lore_used(draft)
         await session.speak(draft.text)
 

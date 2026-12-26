@@ -579,7 +579,9 @@ class GroqService:
                 continue
 
             content = choice.content or ""
-            
+            if getattr(response.choices[0], "finish_reason", None) == "length":
+                log.warning("model %s urwal odpowiedz na limicie %d tokenow", used_model, max_tokens)
+
             return clean_reply(content)
 
         log.warning("osiagnieto limit petli narzedzi (tool_loop_limit=%d) dla modelu %s", tool_loop_limit, model)

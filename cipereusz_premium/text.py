@@ -11,12 +11,12 @@ _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
 _URL_RE = re.compile(r"https?://[^\s<>]+", re.IGNORECASE)
 _CUSTOM_EMOJI_RE = re.compile(r"<a?:\w+:\d+>")
 _MENTION_RE = re.compile(r"<(?:@[!&]?|#)\d+>")
-# tego nie wolno zmieniac na male litery: linki i emotki serwerowe by sie popsuly
+# linki, emotki serwerowe i oznaczenia: to nie sa slowa
 _PROTECTED_RE = re.compile(
     f"{_URL_RE.pattern}|{_CUSTOM_EMOJI_RE.pattern}|{_MENTION_RE.pattern}", re.IGNORECASE
 )
 _SELF_PREFIX_RE = re.compile(
-    r"^\s*(?:szary cipereuszek|cipereusz premium|cipereuszek|cipereusz|cipek|odpowiedź|odpowiedz)\s*:\s*",
+    r"^\s*(?:\*\*)?(?:szary cipereuszek|cipereusz premium|cipereuszek|cipereusz|cipek|odpowiedź|odpowiedz)(?:\*\*)?\s*:(?:\*\*)?\s*",
     re.IGNORECASE,
 )
 
@@ -35,26 +35,10 @@ def strip_think(text: str) -> str:
 
 
 def clean_reply(text: str) -> str:
-    """Male litery i brak kropki na koncu, reszta (emoji, przecinki, gwiazdki) zostaje."""
-    text = _SELF_PREFIX_RE.sub("", strip_think(text))
-
-    parts: list[str] = []
-    position = 0
-    for match in _PROTECTED_RE.finditer(text):
-        parts.append(text[position : match.start()].lower())
-        parts.append(match.group(0))
-        position = match.end()
-    parts.append(text[position:].lower())
-
-    text = re.sub(r"\s+", " ", "".join(parts)).strip()
-
+    """Sam tekst wiadomosci: bez myslenia, nicku bota na poczatku i cudzyslowu wokol calosci."""
+    text = _SELF_PREFIX_RE.sub("", strip_think(text)).strip()
     if len(text) > 1 and text[0] in "\"„”" and text[-1] in "\"”":
         text = text[1:-1].strip()
-
-    last_word = text.rsplit(" ", 1)[-1]
-    if not _PROTECTED_RE.fullmatch(last_word):
-        text = text.rstrip(".!?…").rstrip()
-
     return text
 
 
@@ -88,7 +72,8 @@ def drop_name_pings(text: str, names: Iterable[str]) -> str:
 
 
 def drop_raw_mentions(text: str) -> str:
-    return re.sub(r"\s+", " ", re.sub(r"<@[!&]?\d+>", "", text)).strip()
+    """Usuwa oznaczenia, a podzial na linie zostawia."""
+    return re.sub(r"[^\S\n]+", " ", re.sub(r"<@[!&]?\d+>", "", text)).strip()
 
 
 def drop_urls(text: str) -> str:

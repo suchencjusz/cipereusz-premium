@@ -25,7 +25,6 @@ Create a `.env` file from `.env.example` and fill in:
 - `MEMORY_BATCH_SIZE`
 - `MEMORY_RECENT_MESSAGES`
 - `CONTEXT_MESSAGES`
-- `MENTION_REPLY_LIMIT`
 - `ADMIN_USER_ID`
 - `BOT_PING_ID`
 - `BOT_PING_CHANCE`

@@ -157,7 +157,7 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
             messages[3]["content"], '[odpowiedź na twoją wiadomość: "spokój"]\nZenobi: nie powiem tak mamie\n' + REPLY_REMINDER
         )
         self.assertNotIn("tajne", str(messages))
-        self.assertEqual(channel.sent, ["no i dobrze"])
+        self.assertEqual(channel.sent, ["No i Dobrze."])
 
     async def test_history_is_loaded_after_restart(self) -> None:
         channel = FakeChannel(5)
@@ -173,7 +173,17 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         self.answers = [("ping_target", "{}"), ("send_image", '{"source":"url","url":"https://a.pl/X.gif"}'),
                         "@Zenobi Mistrzowski film"]
         await self.bot.on_message(make_message(1, ZENOBI, "dawaj", channel, mentions=[BOT]))
-        self.assertEqual(channel.sent, ["<@10> mistrzowski film https://a.pl/X.gif"])
+        self.assertEqual(channel.sent, ["<@10> Mistrzowski film https://a.pl/X.gif"])
+
+    async def test_long_reply_is_split_not_cut(self) -> None:
+        channel = FakeChannel(5)
+        answer = "Pierwsza linia.\n" + "Długie zdanie bez końca. " * 120 + "Koniec!"
+        self.answers = [answer]
+        await self.bot.on_message(make_message(1, ZENOBI, "opowiedz", channel, mentions=[BOT]))
+        self.assertGreater(len(channel.sent), 1)
+        self.assertTrue(all(len(text) <= 2000 for text in channel.sent))
+        self.assertEqual(channel.sent[0], "Pierwsza linia.")
+        self.assertEqual(" ".join(channel.sent).split(), answer.split())
 
     async def test_fallback_text_stays_out_of_history(self) -> None:
         channel = FakeChannel(5)

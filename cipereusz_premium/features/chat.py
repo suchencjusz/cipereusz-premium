@@ -18,7 +18,6 @@ from ..voice import VoiceSession
 from .common import (
     _BUSY_REPLY,
     _NO_MODEL,
-    _PROACTIVE_MAX_TOKENS,
     REMINDER_MARK,
     _TURN_MAX_CHARS,
     Draft,
@@ -36,7 +35,8 @@ _MEMORY_QUESTION_RE = re.compile(
     r"\b(?:pamieta\w*|przypomnij|(?:co|kto|kiedy)\b.{0,30}\b(?:mowil|powiedzial|pisal|obiecal|zrobil|odjebal)\w*"
     r"|(?:kto|co|ile)\b.{0,30}\bwisi\w*)"
 )
-_REPLY_MAX_TOKENS = 220
+# tylko bezpiecznik na zapetlony model, dlugosc odpowiedzi wybiera on sam
+_REPLY_MAX_TOKENS = 800
 _STAR_EMOJI = "⭐"
 _STAR_THRESHOLD = 2
 _HIT_MAX_CHARS = 250
@@ -214,7 +214,6 @@ class ChatMixin:
         before_id: int | None = None,
         image_bytes: bytes | None = None,
         temperature: float = 0.85,
-        max_tokens: int = _REPLY_MAX_TOKENS,
     ) -> Draft:
         """Jedyne miejsce, w ktorym powstaje tekst bota na czat."""
         await self._load_history(channel)
@@ -301,7 +300,7 @@ class ChatMixin:
                     user_prompt=prompt,
                     history=history,
                     image_bytes=seen,
-                    max_tokens=max_tokens,
+                    max_tokens=_REPLY_MAX_TOKENS,
                     tools=tools,
                 )
             else:
@@ -311,7 +310,7 @@ class ChatMixin:
                     user_prompt=prompt,
                     history=history,
                     temperature=temperature,
-                    max_tokens=max_tokens,
+                    max_tokens=_REPLY_MAX_TOKENS,
                     tools=tools,
                 )
         except _NO_MODEL:
@@ -326,7 +325,7 @@ class ChatMixin:
             reply = reply.replace(context.image_url, "")
         names = {target_name, *(turn.username for turn in turns if not turn.is_self)}
         text = drop_name_pings(drop_raw_mentions(reply), names)
-        text = truncate_words(discord.utils.escape_mentions(text), self.config.mention_reply_limit)
+        text = discord.utils.escape_mentions(text)
         if meme_asked and context.meme is None and not context.image_url and (
             context.chat_image is not None or context.pictures
         ):
@@ -410,7 +409,7 @@ class ChatMixin:
         if not draft.text and not draft.image_url and draft.meme is None and not draft.note:
             draft.text = _EMPTY_REPLY
 
-        await message.reply(draft.content, mention_author=False, **draft.files)
+        await draft.send(message.reply, mention_author=False)
         await self._mark_lore_used(draft)
 
         # na glos idzie dokladnie ten sam tekst co na czat
@@ -438,12 +437,11 @@ class ChatMixin:
                 "odnieś się do ostatnich wiadomości]"
             ),
             temperature=0.95,
-            max_tokens=_PROACTIVE_MAX_TOKENS,
         )
         if not draft.text and not draft.image_url:
             return
 
-        await message.channel.send(draft.content)
+        await draft.send(message.channel.send)
         await self._mark_lore_used(draft)
 
         if not draft.image_url:
@@ -464,13 +462,12 @@ class ChatMixin:
                 "nie pisz nicku, oznaczenie doklei się samo]"
             ),
             temperature=0.95,
-            max_tokens=_PROACTIVE_MAX_TOKENS,
         )
         if not draft.text:
             return False
 
         draft.ping_user_id = user_id
-        await channel.send(draft.content)
+        await draft.send(channel.send)
         await self._mark_lore_used(draft)
         return True
 

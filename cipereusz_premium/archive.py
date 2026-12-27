@@ -234,6 +234,19 @@ class Archive:
             yield page
             at, last_id = page[-1].at, page[-1].id
 
+    async def with_links(self, guild_id: int, channels: Iterable[int]) -> list[ArchivedMessage]:
+        """Wiadomosci z linkami z podanych kanalow, od najstarszej."""
+        ids = list(channels)
+        marks = ",".join("?" * len(ids))
+        rows = await self._fetchall(
+            f"""
+            SELECT * FROM messages WHERE guild_id = ? AND channel_id IN ({marks}) AND content LIKE '%http%'
+            ORDER BY at, id
+            """,
+            (guild_id, *ids),
+        )
+        return [ArchivedMessage(*row) for row in rows]
+
     async def activity(self, guild_id: int, since: float) -> dict[int, tuple[int, int]]:
         """Dla kazdej godziny (sekundy // 3600): ile wiadomosci i od ilu osob."""
         rows = await self._fetchall(

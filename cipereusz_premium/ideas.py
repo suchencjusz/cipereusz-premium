@@ -32,7 +32,6 @@ METHODS = {
     "symbioza": "symbioza i alergia: co występuje razem dużo częściej albo dużo rzadziej, niż wychodziłoby z przypadku",
     "skamieliny": "warstwy i skamieliny: epoki wyznaczone przez nagłe zmiany w danych i to, w której epoce coś żyło",
     "rodowod": "drzewo rodowe jak z DNA: co jest z czym spokrewnione i jak blisko, liczone z podobieństwa",
-    "migracja": "szlaki migracji: skąd dokąd, którędy najczęściej i o jakiej porze",
     "inflacja": "inflacja: im czegoś więcej, tym mniej jest warte; kurs liczony z rzadkości i jego zmiana w czasie",
     "markow": "łańcuch Markowa: co zwykle następuje po czym i jak często",
     "elo": "ranking Elo z pojedynków jeden na jednego, jak w szachach",
@@ -63,10 +62,6 @@ SERVER_SOURCES = {
     "styl": (
         "styl wiadomości z archiwum: długość, wielkie litery, wykrzykniki, znaki zapytania, śmiech, emotki",
         ("faza", "fala", "skamieliny", "inflacja"),
-    ),
-    "powtorki": (
-        "te same linki i te same zdania wrzucone na czat drugi raz: kiedy i gdzie były za pierwszym razem i ile minęło",
-        ("rozpad", "lancuch", "migracja"),
     ),
     "glosowy": (
         "godziny, w których na kanale głosowym siedziały co najmniej trzy osoby (bez nicków i bez treści rozmów)",

@@ -157,9 +157,16 @@ def render(title: str, found: Journeys, names: Mapping[int, str]) -> bytes:
         # grot konczy sie tuz przed kropka kanalu, a linia u podstawy grotu
         head = 12 + width
         steps = [curve(step / 100) for step in range(101)]
-        line = [point for point in steps if math.dist(point, (x2, y2)) >= 16 + head * 0.8]
+        line = [point for point in steps if math.dist(point, (x2, y2)) >= 16 + head * 0.6]
         tip = next(point for point in reversed(steps) if math.dist(point, (x2, y2)) >= 16)
-        draw.line([(x * scale, y * scale) for x, y in line], fill=color, width=round(width * scale), joint="curve")
+        # wstega zamiast draw.line, bo gruba linia z krotkich odcinkow ma poszarpane brzegi
+        left, right = [], []
+        for (ax, ay), (bx, by) in zip(line, line[1:]):
+            half = width / 2 / math.dist((ax, ay), (bx, by))
+            nx, ny = (ay - by) * half, (bx - ax) * half
+            left.append(((ax + nx) * scale, (ay + ny) * scale))
+            right.append(((ax - nx) * scale, (ay - ny) * scale))
+        draw.polygon(left + right[::-1], fill=color)
         tx, ty = tip[0] - line[-1][0], tip[1] - line[-1][1]
         size = math.hypot(tx, ty)
         tx, ty = tx / size, ty / size

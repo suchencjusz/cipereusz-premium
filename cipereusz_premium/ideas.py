@@ -64,10 +64,6 @@ SERVER_SOURCES = {
         "styl wiadomości z archiwum: długość, wielkie litery, wykrzykniki, znaki zapytania, śmiech, emotki",
         ("faza", "fala", "skamieliny", "inflacja"),
     ),
-    "powtorki": (
-        "te same linki i te same zdania wrzucone na czat drugi raz: kiedy i gdzie były za pierwszym razem i ile minęło",
-        ("rozpad", "lancuch", "migracja"),
-    ),
     "glosowy": (
         "godziny, w których na kanale głosowym siedziały co najmniej trzy osoby (bez nicków i bez treści rozmów)",
         ("lancuch", "faza", "prognoza"),

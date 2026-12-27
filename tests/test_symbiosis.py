@@ -181,7 +181,11 @@ class TestBotSymbiosis(unittest.IsolatedAsyncioTestCase):
     async def test_help_fits_in_discord_fields(self) -> None:
         ctx = mock.Mock(respond=mock.AsyncMock())
         await self.bot.get_command("pomoc").callback(ctx)
-        fields = {item.name: item.value for item in ctx.respond.await_args.kwargs["embed"].fields}
+        embed = ctx.respond.await_args.kwargs["embed"]
+        fields = {item.name: item.value for item in embed.fields}
+        self.assertIn("bot", embed.description)
+        # discord odrzuca embed dluzszy niz 6000 znakow
+        self.assertLessEqual(len(embed), 6000)
         self.assertIn("**/symbioza** co trzyma", fields["słowa i osoby"])
         # bot ucina pole na 1024 znakach, wiec pelne pole to juz urwana lista
         self.assertEqual([name for name, value in fields.items() if len(value) >= 1024], [])

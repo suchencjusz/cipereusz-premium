@@ -41,6 +41,25 @@ _HELP_GROUPS = (
         "pobierz", "analiza", "sql", "noc", "zapomnij", "uczsie", "zbierzobrazki", "nawiedz", "pomysly", "wymysl", "teczka", "dbtest", "eksport",
     )),
 )
+_HELP_ABOUT = (
+    "cipereusz premium, dla znajomych cipek: bot, który siedzi na serwerze jak jeszcze jeden kumpel, "
+    "tylko bardziej chamski. Gada przez model językowy, w dzień i w nocy ma inny charakter (/tryb), "
+    "pamięta ludzi i wyciąga z historii czatu statystyki, wykresy i głupoty."
+)
+_HELP_ABILITIES = (
+    ("bez komend: oznacz mnie albo odpowiedz na moją wiadomość", (
+        "• pogadam, a jak wrzucisz obrazek, to go obejrzę",
+        "• zrobię mema: „zrób z tego mema”",
+        "• przypomnę: „za godzinę napisz mi, że obiad”",
+        "• policzę: „kto tu najwięcej pisze”, „kto przesiaduje na głosowym”",
+        "• sprawdzę w internecie, na Wikipedii, pogodę, krypto i filmy",
+    )),
+    ("co robię sam z siebie", (
+        "• czasem się wtrącam, zaczepiam i wrzucam memy, zwłaszcza gdy jest cicho",
+        "• zapisuję wiadomości, obrazki i to, kto kiedy siedzi na głosowym (bez nagrywania); z tego są komendy niżej",
+        "• uczę się, kto jest kim: /pamiec pokazuje, co wiem o tobie, a skasować to może admin",
+    )),
+)
 _NIGHT_TEST = "Napisz po polsku trzy krótkie, śmieszne zdania o kebabie o czwartej nad ranem."
 
 
@@ -48,8 +67,10 @@ class StatusMixin:
     def _register_status_commands(self) -> None:
         @self.bridge_command(name="pomoc", aliases=["komendy", "help"])
         async def pomoc(ctx: bridge.BridgeContext) -> None:
-            """lista komend z krotkim opisem kazdej"""
-            embed = discord.Embed(title="komendy", color=discord.Color.dark_teal())
+            """czym jest ten bot, co umie i lista komend"""
+            embed = discord.Embed(title="cipereusz premium", description=_HELP_ABOUT, color=discord.Color.dark_teal())
+            for title, lines in _HELP_ABILITIES:
+                embed.add_field(name=title, value="\n".join(lines), inline=False)
             for group, names in _HELP_GROUPS:
                 lines = []
                 for name in names:

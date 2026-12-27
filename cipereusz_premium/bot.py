@@ -49,6 +49,7 @@ from .features.prophecy import ProphecyMixin
 from .features.radio import RadioMixin
 from .features.report import ReportMixin
 from .features.reminders import RemindersMixin
+from .features.reposts import RepostsMixin
 from .features.rhythm import RhythmMixin
 from .features.seance import SeanceMixin
 from .features.seismo import SeismoMixin
@@ -93,6 +94,7 @@ class CipekBot(
     PingsMixin,
     RemindersMixin,
     ReportMixin,
+    RepostsMixin,
     StatsMixin,
     ToolsMixin,
     bridge.Bot,
@@ -179,6 +181,8 @@ class CipekBot(
         self._seismo: dict[int, tuple[str, seismo.Study]] = {}
         self._quakes: tuple[float, list[seismo.Quake]] = (float("-inf"), [])
         self._downloading: set[int] = set()
+        # kiedy bot ostatnio wypomnial link: (gildia, link) -> chwila
+        self._reposts_said: dict[tuple[int, str], float] = {}
         # kanal, na ktorym ostatnio ktos pisal: tam ida ogloszenia, gdy nie ma kanalu na zaczepki
         self._last_channel: dict[int, int] = {}
         # slowa archiwum liczone raz na jakis czas: gildia -> (kiedy, korpus)
@@ -219,6 +223,7 @@ class CipekBot(
         self._register_anomaly_commands()
         self._register_evolution_commands()
         self._register_report_commands()
+        self._register_reposts_commands()
 
     async def setup_hook(self) -> None:
         # UWAGA: py-cord (w odroznieniu od discord.py 2.0+) najwyrazniej NIE
@@ -361,6 +366,7 @@ class CipekBot(
             
             self.recent_messages[guild_id].append(record)
             await self._archive_live(message)
+            await self._check_repost(message)
             queued = worth_learning(record.content)
             if queued and self.memory.is_open:
                 try:

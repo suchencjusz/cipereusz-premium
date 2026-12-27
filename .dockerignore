@@ -1,0 +1,5 @@
+# do obrazu ida tylko kod i lista zaleznosci
+*
+!requirements.txt
+!cipereusz_premium
+**/__pycache__

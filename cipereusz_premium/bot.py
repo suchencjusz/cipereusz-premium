@@ -42,6 +42,7 @@ from .features.epidemic import EpidemicMixin
 from .features.evolution import EvolutionMixin
 from .features.ideas import IdeasMixin
 from .features.images import ImagesMixin
+from .features.journeys import JourneysMixin
 from .features.memes import MemesMixin
 from .features.memory import MemoryMixin
 from .features.pings import PingsMixin
@@ -85,6 +86,7 @@ class CipekBot(
     DoubleMixin,
     EpidemicMixin,
     SymbiosisMixin,
+    JourneysMixin,
     AnalysisMixin,
     ImagesMixin,
     MemesMixin,
@@ -214,6 +216,7 @@ class CipekBot(
         self._register_double_commands()
         self._register_epidemic_commands()
         self._register_symbiosis_commands()
+        self._register_journeys_commands()
         self._register_analysis_commands()
         self._register_memes_commands()
         self._register_anomaly_commands()

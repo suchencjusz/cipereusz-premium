@@ -58,7 +58,7 @@ SERVER_SOURCES = {
     ),
     "kanaly": (
         "wędrówki po kanałach z archiwum: na którym kanale ktoś pisał, a na którym odezwał się zaraz potem",
-        ("migracja", "symbioza", "fala", "rodowod"),
+        ("symbioza", "fala", "rodowod"),
     ),
     "styl": (
         "styl wiadomości z archiwum: długość, wielkie litery, wykrzykniki, znaki zapytania, śmiech, emotki",

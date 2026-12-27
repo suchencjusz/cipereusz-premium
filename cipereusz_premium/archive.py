@@ -213,11 +213,13 @@ class Archive:
         )
         return [ArchivedMessage(*row) for row in rows]
 
-    async def pages(self, guild_id: int, channels: Iterable[int], size: int = 20_000) -> AsyncIterator[list[ArchivedMessage]]:
-        """Cale archiwum podanych kanalow od najstarszej wiadomosci, po kawalku, zeby nie zapchac pamieci."""
+    async def pages(
+        self, guild_id: int, channels: Iterable[int], size: int = 20_000, since: float = -1.0
+    ) -> AsyncIterator[list[ArchivedMessage]]:
+        """Archiwum podanych kanalow od najstarszej wiadomosci, po kawalku, zeby nie zapchac pamieci."""
         ids = list(channels)
         marks = ",".join("?" * len(ids))
-        at, last_id = -1.0, 0
+        at, last_id = since, 0
         while True:
             rows = await self._fetchall(
                 f"""

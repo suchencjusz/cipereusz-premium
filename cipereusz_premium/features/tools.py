@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..journeys import DAYS
 from ..memes import ANIMATIONS, DEFAULT_FONT, EFFECTS, FONTS
 from ..reminders import EXAMPLES
 from .common import _EFFECT_LIST, _FONT_LIST, _tool_context
@@ -269,6 +270,36 @@ class ToolsMixin:
             if not self.archive.is_open:
                 return _ARCHIVE_OFF
             return await self._symbiosis_facts(context, str(args.get("slowo") or ""))
+
+        @self.tools.register(
+            name="wedrowki",
+            short="między którymi kanałami ludzie skaczą",
+            trigger=r"\b(?:wedrow|przeskak|przeskok|skacz|skaka|szlak|dokad|kanal|(?:prze|u)ciek|przechodz|przenos)",
+            description=(
+                "Rysuje mapę, z którego kanału tekstowego na który ludzie przeskakują i o jakiej porze. "
+                "Użyj przy: „gdzie ludzie idą z ogólnego”, „po jakich kanałach skacze Zenek”. "
+                "Nie do pytań o głosowy."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "osoba": {"type": "string", "description": "nick, gdy pytanie jest o jedna osobe; o siebie pyta rozmowca"},
+                    "dni": {"type": "integer", "description": f"ile ostatnich dni, 0 to cale archiwum, zwykle {DAYS}"},
+                },
+                "additionalProperties": False,
+            },
+        )
+        async def wedrowki(args: dict[str, Any]) -> str:
+            context = _tool_context.get()
+            if context is None or getattr(context.channel, "guild", None) is None:
+                return "to dziala tylko na serwerze"
+            if not self.archive.is_open:
+                return _ARCHIVE_OFF
+            try:
+                days = int(args.get("dni", DAYS))
+            except (TypeError, ValueError):
+                days = DAYS
+            return await self._journeys_facts(context, str(args.get("osoba") or ""), days)
 
         @self.tools.register(
             name="ewolucja",

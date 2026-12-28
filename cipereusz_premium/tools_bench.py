@@ -40,6 +40,7 @@ CASES: dict[str, set[str]] = {
     "eth dalej leci na ryj?": {"sprawdz_krypto"},
     "kto rządzi przy stole bilardowym": {"bilard_stats"},
     "grali dzisiaj w bile?": {"bilard_stats"},
+    "kto wygrywa pojedynki suchix kontra michal": {"bilard_stats"},
     "obczaj filmweba typa o nicku jan123": {"filmweb_ostatnie_filmy"},
     "kto tu najbardziej nawija": {"statystyki_czatu"},
     "ile razy padło tu słowo piwo": {"statystyki_czatu"},

@@ -1,18 +1,19 @@
 from __future__ import annotations
 
 import asyncio
-import html
 import inspect
 import json
 import logging
 import re
 import time
-import urllib.error
 import urllib.request
 import urllib.parse
-from html.parser import HTMLParser
+from collections import Counter
+from datetime import datetime
 from typing import Any, Awaitable, Callable, Collection
+from zoneinfo import ZoneInfo
 
+from .persona import TIMEZONE
 from .text import fold
 
 log = logging.getLogger(__name__)
@@ -22,50 +23,6 @@ ToolCallable = Callable[[dict[str, Any]], Any | Awaitable[Any]]
 
 class _CoinLimit(Exception):
     """Coingecko odmowil, bo pytan bylo za duzo."""
-
-
-class _TableParser(HTMLParser):
-    """Wiersze tabel z komorek <td>; naglowki <th> pomija."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self._in_table = False
-        self._in_row = False
-        self._in_cell = False
-        self.tables: list[list[list[str]]] = []
-        self._current_table: list[list[str]] = []
-        self._current_row: list[str] = []
-        self._current_cell: list[str] = []
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag == "table":
-            self._in_table = True
-            self._current_table = []
-        elif tag == "tr" and self._in_table:
-            self._in_row = True
-            self._current_row = []
-        elif tag == "td" and self._in_row:
-            self._in_cell = True
-            self._current_cell = []
-
-    def handle_endtag(self, tag: str) -> None:
-        if tag == "td" and self._in_cell:
-            text = html.unescape("".join(self._current_cell))
-            text = re.sub(r"\s+", " ", text).strip()
-            self._current_row.append(text)
-            self._in_cell = False
-        elif tag == "tr" and self._in_row:
-            if any(cell for cell in self._current_row):
-                self._current_table.append(self._current_row)
-            self._in_row = False
-        elif tag == "table" and self._in_table:
-            if self._current_table:
-                self.tables.append(self._current_table)
-            self._in_table = False
-
-    def handle_data(self, data: str) -> None:
-        if self._in_cell:
-            self._current_cell.append(data)
 
 
 _BROWSER = (
@@ -103,42 +60,51 @@ def _weather_text(payload: str) -> str:
     return " | ".join(parts)
 
 
-def _parse_first_table_rows(html_text: str) -> list[list[str]]:
-    parser = _TableParser()
-    parser.feed(html_text)
-    if not parser.tables:
-        return []
-    return parser.tables[0]
+_BILARD_API = "https://bilard.kranus.pro/api"
 
 
-def _limit_rows(rows: list[list[str]], limit: int) -> list[list[str]]:
-    return rows[: max(1, limit)]
+def _bilard_match(match: dict[str, Any]) -> str:
+    winners, losers = (", ".join(player["nick"] for player in match[side]) for side in ("winners", "losers"))
+    return f"{match['date'][:16].replace('T', ' ')}, {winners} vs {losers}, wygrał: {winners}"
 
 
-def _match_text(row: list[str]) -> str:
-    return f"{row[0]}, {row[2].replace(' ,', ',')}, wygrał: {row[3].replace(' ,', ',') or 'remis'}"
-
-
-def _player_stats(rows: list[list[str]], wanted: str) -> str:
-    """Bilans gracza ze wszystkich meczow; wystarczy fragment nicku, jesli pasuje do jednej osoby."""
-    results = [
-        (re.split(r"\s*,\s*|\s+vs\s+", row[2]), re.split(r"\s*,\s*", row[3])) for row in rows if len(row) >= 4
-    ]
-    names = sorted({name for players, _ in results for name in players})
-    found = [name for name in names if fold(name) == fold(wanted)]
-    found = found or [name for name in names if fold(wanted) in fold(name)]
+def _bilard_find(players: list[dict[str, Any]], wanted: str) -> dict[str, Any] | str:
+    """Gracz o tym nicku albo jego fragmencie, jesli pasuje do jednej osoby; inaczej odpowiedz, czemu go nie ma."""
+    found = [player for player in players if fold(player["nick"]) == fold(wanted)]
+    found = found or [player for player in players if fold(wanted) in fold(player["nick"])]
     if not found:
         return f"nie ma gracza {wanted}"
     if len(found) > 1:
-        return f"ktory gracz: {', '.join(found[:10])}"
-    player = found[0]
-    played = [(players, winners) for players, winners in results if player in players]
-    wins = sum(player in winners for _, winners in played)
-    draws = sum(not set(winners) & set(players) for players, winners in played)
-    return (
-        f"gracz {player}, mecze: {len(played)}, wygrane: {wins}, "
-        f"przegrane: {len(played) - wins - draws}, remisy: {draws}"
+        return f"ktory gracz: {', '.join(player['nick'] for player in found[:10])}"
+    return found[0]
+
+
+def _bilard_won(match: dict[str, Any], nick: str) -> bool:
+    return any(player["nick"] == nick for player in match["winners"])
+
+
+def _bilard_form(matches: list[dict[str, Any]], nick: str) -> str:
+    change = sum(
+        player["elo_change"] for match in matches for player in match["winners"] + match["losers"] if player["nick"] == nick
     )
+    wins = sum(_bilard_won(match, nick) for match in matches)
+    return f"forma z ostatnich {len(matches)} meczy: wygrane {wins}, elo {change:+.1f}"
+
+
+def _bilard_habits(stats: dict[str, Any]) -> str:
+    """Kiedy ekipa gra najczesciej i kto gra przeciwko komu."""
+    days = ("poniedziałek", "wtorek", "środa", "czwartek", "piątek", "sobota", "niedziela")
+    per_day: Counter[str] = Counter()
+    per_hour: Counter[str] = Counter()
+    for slot in stats["hours"]:
+        per_day[days[slot["day"]]] += slot["matches"]
+        per_hour[f"{slot['hour']}:00"] += slot["matches"]
+
+    def top(counts: Counter[str]) -> str:
+        return ", ".join(f"{name} ({count})" for name, count in counts.most_common(3))
+
+    pairs = Counter({" vs ".join(pair["players"]): pair["matches"] for pair in stats["rivals"]})
+    return f"wszystkich meczy: {stats['total']} | dni: {top(per_day)} | godziny: {top(per_hour)} | pary: {top(pairs)}"
 
 
 MORE_TOOLS = "wez_narzedzie"
@@ -460,77 +426,107 @@ def create_default_tools() -> ToolRegistry:
     @registry.register(
         name="bilard_stats",
         short="wyniki bilarda",
-        trigger=r"\b(?:bilard|bil[aey]?\b|kij|stol|ranking|mecz|krol|kranus|(?:za)?gra(?:l|ja|li)|wymiat|wygr|przegr|ogra)",
+        trigger=r"\b(?:bilard|bil[aey]?\b|kij|stol|ranking|mecz|krol|kranus|(?:za)?gra(?:l|ja|li)|wymiat|wygr|przegr|ogra|pojedyn|w formie)",
         description=(
             "Podaje wyniki i ranking bilarda ekipy (Kranus Pro). "
-            "Użyj przy: „kto wymiata w bila”, „kto dziś grał”."
+            "Użyj przy: „kto wymiata w bila”, „kto dziś grał”, „jak stoi jan z olą”."
         ),
         parameters={
             "type": "object",
             "properties": {
                 "scope": {
                     "type": "string",
-                    "enum": ["today", "matches", "ranking", "players", "player"],
-                    "description": "ranking: kto jest krolem, today: dzisiejsze mecze, player: jedna osoba",
+                    "enum": ["today", "matches", "ranking", "players", "player", "habits"],
+                    "description": (
+                        "ranking: kto jest krolem, today: dzisiejsze mecze, player: bilans i forma osoby albo pojedynek dwoch, "
+                        "habits: kiedy i kto z kim gra najczesciej"
+                    ),
                 },
                 "player": {"type": "string", "description": "nick, tylko dla scope=player"},
+                "rival": {"type": "string", "description": "nick przeciwnika, gdy pytaja o pojedynek dwoch osob"},
             },
             "required": ["scope"],
             "additionalProperties": False,
         },
     )
-    def bilard_stats(args: dict[str, Any]) -> str:
+    async def bilard_stats(args: dict[str, Any]) -> str:
         scope = str(args.get("scope", "")).strip()
-        raw_limit = args.get("limit", 5)
 
         try:
-            limit = int(raw_limit)  # Groq sometimes emits "5" as a string
+            limit = int(args.get("limit", 5))  # Groq sometimes emits "5" as a string
         except (TypeError, ValueError):
             limit = 5
-            
         limit = max(1, min(50, limit))
-        base = "https://bilard.kranus.pro"
+
+        async def get(path: str) -> Any:
+            return json.loads(await asyncio.to_thread(_fetch_url, f"{_BILARD_API}/{path}"))
 
         try:
             if scope == "today":
-                html_text = _fetch_url(base)
-                if "Brak meczy dzisiaj" in html_text:
+                # api nie filtruje po dacie, a 200 najnowszych meczow z zapasem pokrywa jeden dzien
+                today = datetime.now(ZoneInfo(TIMEZONE)).date().isoformat()
+                matches = [match for match in (await get("matches?limit=200"))["matches"] if match["date"].startswith(today)]
+                if not matches:
                     return "dzisiaj 0 meczy"
-                rows = _parse_first_table_rows(html_text)
-                rows = _limit_rows(rows, limit)
-                return "dzisiaj: " + " | ".join(
-                    _match_text(row) for row in rows if len(row) >= 4
-                )
+                return f"dzisiaj meczy: {len(matches)}, ostatnie: " + " | ".join(map(_bilard_match, matches[:limit]))
 
             if scope == "matches":
-                html_text = _fetch_url(f"{base}/matches")
-                rows = _parse_first_table_rows(html_text)
-                rows = _limit_rows(rows, limit)
-                return "mecze: " + " | ".join(
-                    _match_text(row) for row in rows if len(row) >= 4
-                )
+                return "mecze: " + " | ".join(map(_bilard_match, (await get(f"matches?limit={limit}"))["matches"]))
 
             if scope == "ranking":
-                html_text = _fetch_url(f"{base}/ranking")
-                rows = _parse_first_table_rows(html_text)
-                rows = _limit_rows(rows, limit)
                 return "ranking: " + " | ".join(
-                    f"{row[0]}. {row[1]}, mecze: {row[2]}, wygrane: {row[3]} ({row[4]})" for row in rows if len(row) >= 5
+                    f"{place}. {player['nick']}, elo: {player['elo']}, mecze: {player['matches']}, "
+                    f"wygrane: {player['wins']} ({player['win_ratio']}%)"
+                    for place, player in enumerate((await get("players"))["players"][:limit], 1)
                 )
 
             if scope == "players":
-                html_text = _fetch_url(f"{base}/players")
-                rows = _parse_first_table_rows(html_text)
-                rows = _limit_rows(rows, limit)
-                return "gracze: " + ", ".join(row[1] for row in rows if len(row) >= 2)
+                return "gracze: " + ", ".join(player["nick"] for player in (await get("players"))["players"])
+
+            if scope == "habits":
+                return _bilard_habits(await get("stats"))
 
             if scope == "player":
-                player = str(args.get("player", "")).strip()
-                if not player:
+                wanted = str(args.get("player") or "").strip()
+                if not wanted:
                     return "brak gracza"
-                rows = _parse_first_table_rows(_fetch_url(f"{base}/matches"))
-                return _player_stats(rows, player)
-        except urllib.error.URLError:
+                players = (await get("players"))["players"]
+                player = _bilard_find(players, wanted)
+                if isinstance(player, str):
+                    return player
+                nick = player["nick"]
+
+                rival_wanted = str(args.get("rival") or "").strip()
+                if not rival_wanted:
+                    query = urllib.parse.urlencode({"player": nick, "limit": 10})
+                    form = _bilard_form((await get(f"matches?{query}"))["matches"], nick)
+                    return (
+                        f"gracz {nick}, miejsce: {players.index(player) + 1}, elo: {player['elo']}, "
+                        f"mecze: {player['matches']}, wygrane: {player['wins']} ({player['win_ratio']}%), "
+                        f"przegrane: {player['matches'] - player['wins']}, {form}"
+                    )
+
+                rival = _bilard_find(players, rival_wanted)
+                if isinstance(rival, str):
+                    return rival
+                duels: list[dict[str, Any]] = []
+                while True:
+                    query = urllib.parse.urlencode(
+                        {"player": nick, "rival": rival["nick"], "limit": 200, "offset": len(duels)}
+                    )
+                    page = await get(f"matches?{query}")
+                    duels += page["matches"]
+                    if not page["matches"] or len(duels) >= page["total"]:
+                        break
+                if not duels:
+                    return f"{nick} i {rival['nick']} jeszcze ze soba nie grali"
+                wins = sum(_bilard_won(match, nick) for match in duels)
+                return (
+                    f"pojedynek {nick} vs {rival['nick']}: {wins}:{len(duels) - wins}, ostatnie: "
+                    + " | ".join(map(_bilard_match, duels[:limit]))
+                )
+        except (OSError, ValueError):
+            log.warning("bilard: api nie odpowiada", exc_info=True)
             return "blad pobierania"
 
         return "nieznany scope"

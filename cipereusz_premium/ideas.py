@@ -45,7 +45,7 @@ METHODS = {
 SERVER_SOURCES = {
     "slowa": (
         "słowa z archiwum czatu: kto, kiedy i na jakim kanale ich użył",
-        ("rozpad", "symbioza", "skamieliny", "rodowod", "inflacja", "markow"),
+        ("rozpad", "symbioza", "skamieliny", "rodowod", "inflacja"),
     ),
     "rozmowy": (
         "kolejność wiadomości w archiwum: kto pisze po kim, po ilu sekundach i na jakim kanale (nie wiadomo, kto komu odpowiada, widać tylko kolejność)",

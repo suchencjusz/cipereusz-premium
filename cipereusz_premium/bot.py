@@ -34,6 +34,7 @@ from .features.common import _now, _now_local
 from .features.analysis import AnalysisMixin
 from .features.anomaly import AnomalyMixin
 from .features.archive import ArchiveMixin
+from .features.chain import ChainMixin
 from .features.chat import ChatMixin
 from .features.cosmos import CosmosMixin
 from .features.double import DoubleMixin
@@ -87,6 +88,7 @@ class CipekBot(
     DoubleMixin,
     EpidemicMixin,
     SymbiosisMixin,
+    ChainMixin,
     JourneysMixin,
     AnalysisMixin,
     ImagesMixin,
@@ -220,6 +222,7 @@ class CipekBot(
         self._register_double_commands()
         self._register_epidemic_commands()
         self._register_symbiosis_commands()
+        self._register_chain_commands()
         self._register_journeys_commands()
         self._register_analysis_commands()
         self._register_memes_commands()

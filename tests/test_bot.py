@@ -120,6 +120,32 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         self.answers: list = []
         self.bot.llm.client.chat.completions.create = self._create
 
+    def _on_voice(self) -> SimpleNamespace:
+        session = SimpleNamespace(
+            voice_client=object(), channel=SimpleNamespace(id=7), text_channel_id=5,
+            guild=SimpleNamespace(id=GUILD), disconnect=mock.AsyncMock(),
+        )
+        self.bot.voice_sessions[GUILD] = session
+        return session
+
+    async def test_leaves_voice_when_told_in_chat(self) -> None:
+        channel, session = FakeChannel(6), self._on_voice()
+        await self.bot.on_message(make_message(1, ZENOBI, "cipek nie wypierdalaj", channel))
+        session.disconnect.assert_not_awaited()
+        await self.bot.on_message(make_message(2, ZENOBI, "cipek wypierdalaj", channel))
+        session.disconnect.assert_awaited_once()
+        self.assertEqual((channel.sent, self.bot.voice_sessions, self.requests), (["no to nara"], {}, []))
+        await self.bot.on_message(make_message(3, ZENOBI, "cipek wyjdź", channel))
+        self.assertEqual(channel.sent, ["no to nara"])
+
+    async def test_leaves_voice_when_told_aloud(self) -> None:
+        channel, session = FakeChannel(5), self._on_voice()
+        with mock.patch.object(self.bot, "get_channel", return_value=channel):
+            await self.bot.reply_to_voice(session, ZENOBI, "Cipek, wyjdź!")
+        session.disconnect.assert_awaited_once()
+        self.assertEqual((channel.sent, self.bot.voice_sessions, self.requests),
+                         (["> Zenobi: Cipek, wyjdź!\nno to nara"], {}, []))
+
     async def _create(self, **kwargs):
         self.requests.append({**kwargs, "messages": list(kwargs["messages"])})
         answer = self.answers.pop(0)

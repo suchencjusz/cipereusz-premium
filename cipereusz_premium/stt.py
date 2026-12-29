@@ -12,6 +12,8 @@ import wave
 from array import array
 from typing import TYPE_CHECKING, Any
 
+from .text import fold
+
 if TYPE_CHECKING:
     from .config import BotConfig
     from .llm import GroqService
@@ -36,6 +38,19 @@ def normalize(text: str) -> str:
 def addresses_bot(text: str) -> bool:
     """Czy ktos mowi/pisze do bota: cipereusz, cipereuszu, cipek, cipku, cipus, cipusiu..."""
     return bool(text) and _BOT_NAME_RE.search(normalize(text)) is not None
+
+
+# "wypad" to tez wycieczka, wiec liczy sie tylko na poczatku zdania albo zaraz po imieniu bota
+_LEAVE_RE = re.compile(
+    r"(?<!\bnie )\b(?:wyjdz|wypierdalaj|spierdalaj)\b"
+    r"|(?:^|[,.!?]\s*|\b(?:c[iy]pereusz\w*|cipek|cipku|cipus\w*)\s+)(?:(?:no|to|juz|teraz)\s+)*wypad\b"
+    r"(?!\s+(?:na|do|nad|w|we|ze?)\b(?!\s+(?:kanalu|glosow\w*|tad)))"
+)
+
+
+def tells_to_leave(text: str) -> bool:
+    """Czy ktos wyprasza bota: imie i "wyjdz", "wypierdalaj", "spierdalaj" albo "wypad"."""
+    return addresses_bot(text) and _LEAVE_RE.search(fold(text)) is not None
 
 
 def _samples(pcm: bytes) -> array:

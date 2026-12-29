@@ -228,7 +228,10 @@ class ChatMixin:
             guild_id, target_id, target_name, list(mentioned or ()), topic
         )
         system_prompt = "\n\n".join((
-            build_persona(message_text, await self.memory.get_hits(guild_id, limit=2), abilities=self._abilities()),
+            build_persona(
+                message_text, await self.memory.get_hits(guild_id, limit=2), abilities=self._abilities(),
+                topic=" ".join((topic, *(turn.content for turn in turns[-4:]))) if message_text else "",
+            ),
             memory_section,
             *await self._haunt_note(guild_id, message_text),
             *await self._slang_note(guild_id),

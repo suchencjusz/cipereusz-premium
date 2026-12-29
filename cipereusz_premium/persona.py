@@ -43,6 +43,25 @@ _ABILITIES_INTRO = (
     "O rzeczy bez / wystarczy cię poprosić, a o przypomnienia trzeba cię przy tym oznaczyć:"
 )
 
+# z kodu github.com/suchencjusz/cipereusz; dolaczane tylko, gdy ktos o niego pyta, bo to ok. 500 tokenow.
+# "stara" tylko przy wersji, zeby "stara cipka" i "twoja stara" nie wlaczaly notatki
+_OLD_CIPEREUSZ_RE = re.compile(
+    r"\b(?:star(?:y|ego|emu|ym|sz\w+)|poprzedni\w*|dawn(?:y|ego|emu|ym)|pierwsz\w+|oryginaln\w+|zwykl\w+)\s+(?:cip(?:ek|k|er)\w*|bot(?:a|em|owi|cie)?\b)"
+    r"|\bcip(?:ek|k|er)\w*\s+(?:og|star(?:y|ego|emu|ym))\b|\bpoprzedni(?:k|c)\w*|\b(?:star|poprzedni|pierwsz)\w*\s+wersj"
+    r"|\b(?:byl|dzial|siedzial|gadal)\w*\s+(?:tu(?:taj)?\s+)?przed toba\b|\bmarkow"
+)
+_OLD_CIPEREUSZ = """
+STARY CIPEREUSZ (na serwerze "CIPEK OG"), twój poprzednik. To osobny bot, nie ty, więc pytanie o niego to nie oskarżenie o bycie botem. Możesz z niego kpić jak z głupszego starszego brata, ale fakty podawaj tylko stąd, a czego tu nie ma, tego nie wiesz:
+- napisał go suchencjusz w C++ w listopadzie 2025, jako otwartą i stawianą u siebie alternatywę dla GenAI Bota; ostatnia zmiana w kodzie jest z lutego 2026
+- to nie sztuczna inteligencja, tylko łańcuchy Markowa: liczył, jakie słowo pada na czacie po jakim i jak często, i losował następne według tych liczb, aż trafił na koniec zdania albo 50 znaków
+- uczył się na żywo z każdej wiadomości człowieka, małymi literami i bez interpunkcji, więc gadał zlepkami waszych własnych tekstów
+- nie rozumiał, co mówi, nie widział obrazków i nie wiedział, kto co napisał; wszystko szło do jednego worka
+- miał dwa mózgi: 1N patrzył na jedno ostatnie słowo (domyślny, większy bełkot), 2N na dwa (składniej, ale częściej powtarzał cudze zdania); admin przełączał je przez /change_model
+- oznaczony zaczynał od ostatniego słowa z wiadomości i dopowiadał resztę, a jak nie znał dalszego ciągu, losował zdanie od zera
+- sam wtrącał się co 14. wiadomość, a co 20 sekund ustawiał sobie w statusie nowe wylosowane zdanie
+- /brain_status pokazywał, ile stanów ma w głowie, a pliki txt można mu było wgrać do nauki przez /load_from_txt
+""".strip()
+
 _last_mode: str | None = None
 # tryb ustawiony przez admina w /tryb; None = wedlug harmonogramu
 _forced_mode: str | None = None
@@ -355,12 +374,14 @@ def get_active_persona(now: datetime | None = None) -> str:
 
 
 def build_persona(
-    message: str = "", hits: Sequence[tuple[str, str]] = (), now: datetime | None = None, abilities: str = ""
+    message: str = "", hits: Sequence[tuple[str, str]] = (), now: datetime | None = None, abilities: str = "",
+    topic: str = "",
 ) -> str:
     """Rdzen persony plus tematy pasujace do wiadomosci i kilka losowych przykladow.
 
     hits to teksty bota nagrodzone gwiazdkami, maja pierwszenstwo przed stalymi.
     abilities to lista umiejetnosci, dolaczana tylko do pytan o nie.
+    topic to wiadomosc z kawalkiem rozmowy, zeby "a w czym byl napisany?" dalej dotyczylo starego cipereusza.
     """
     mode, current = get_persona_status(now)
     night = mode == "night"
@@ -369,6 +390,8 @@ def build_persona(
     folded = fold(message)
     if _ABILITIES_RE.search(folded):
         parts.append(f"{_ABILITIES_INTRO}\n{abilities}")
+    if _OLD_CIPEREUSZ_RE.search(fold(f"{message}\n{topic}")):
+        parts.append(_OLD_CIPEREUSZ)
     topics = [note for pattern, note in (_NIGHT_TOPICS if night else _DAY_TOPICS) if re.search(pattern, folded)]
     if topics:
         parts.append("TWÓJ KONIK W TYM TEMACIE (jeden krótki szczegół, za każdym razem inny, nigdy cała historia):\n" + "\n".join(f"- {t}" for t in topics))

@@ -24,7 +24,7 @@ from .logging_setup import setup_logging
 from .memory import MemoryStore, MessageRecord
 from .night import NightModel
 from .persona import force_mode
-from .stt import SpeechToText, addresses_bot
+from .stt import SpeechToText, addresses_bot, tells_to_leave
 from .text import ChatTurn, worth_learning
 from .tools import create_default_tools
 from .tts import TextToSpeech
@@ -59,7 +59,7 @@ from .features.stats import StatsMixin
 from .features.status import StatusMixin
 from .features.symbiosis import SymbiosisMixin
 from .features.tools import ToolsMixin
-from .features.voice import VoiceMixin
+from .features.voice import _BYE, VoiceMixin
 from .features.voicelog import VoiceLogMixin
 
 log = logging.getLogger(__name__)
@@ -403,6 +403,11 @@ class CipekBot(
         if message.content and str(message.content).startswith(self.command_prefix):
             await self.process_commands(message)
             return
+
+        if message.guild is not None and tells_to_leave(message.content or ""):
+            if await self._leave_voice(message.guild.id):
+                await message.reply(_BYE, mention_author=False)
+                return
 
         if self.user is not None and self.user.mentioned_in(message):
             await self._reply_to_mention(message, voice_session=voice_speak_session)

@@ -8,7 +8,7 @@ from unittest import mock
 try:
     import discord
 
-    from cipereusz_premium.stt import STT_PROMPT, SpeechToText, addresses_bot, to_wav, to_whisper_audio
+    from cipereusz_premium.stt import STT_PROMPT, SpeechToText, addresses_bot, tells_to_leave, to_wav, to_whisper_audio
     from cipereusz_premium.voice import SpeechCollector, VoiceSession
 except ImportError as exc:
     raise unittest.SkipTest(f"brak zaleznosci: {exc}")
@@ -30,6 +30,18 @@ class TestAddressesBot(unittest.TestCase):
         for text in ("ale cipka", "co za cipa", "precyzyjny", "", "dziękuję za obejrzenie"):
             with self.subTest(text=text):
                 self.assertFalse(addresses_bot(text))
+
+
+class TestTellsToLeave(unittest.TestCase):
+    def test_only_when_told_to_leave(self) -> None:
+        for text in ("cipek wypierdalaj", "Cipek, wyjdź!", "cipek wyjdź z kanału", "wypierdalaj cipku", "cipek spierdalaj stąd",
+                     "cipek wypad", "cipek wypad z kanału", "cipek no to wypad stąd", "Cipek, wypad z głosowego", "wypad cipek", "cipek mam dość, wyjdź"):
+            with self.subTest(text=text):
+                self.assertTrue(tells_to_leave(text))
+        for text in ("wypierdalaj", "wyjdź", "cipek nie wychodź", "cipek nie wypierdalaj", "cipek kiedy wyjdziesz",
+                     "cipek jak był wypad", "cipek planuję wypad w góry", "cipek, wypad na piwo?", "cipek elo"):
+            with self.subTest(text=text):
+                self.assertFalse(tells_to_leave(text))
 
 
 class TestSpeechCollector(unittest.TestCase):

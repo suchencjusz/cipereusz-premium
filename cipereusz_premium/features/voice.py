@@ -16,6 +16,7 @@ from discord.ext import bridge, tasks
 from ..jobs import tracked
 from ..persona import REPLY_REMINDER
 from ..radio import HAUNT_EFFECT, HAUNT_PERSONA
+from ..stt import tells_to_leave
 from ..text import ChatTurn, drop_raw_mentions, fold, speech_text, truncate_words
 from ..voice import VoiceSession
 from .common import _BUSY_REPLY, _NO_MODEL, _TURN_MAX_CHARS, Draft, _get_local_tz, _now, _now_local
@@ -24,6 +25,7 @@ log = logging.getLogger(__name__)
 
 # w godzinach duchow kazda minuta ma taka szanse na nawiedzenie (srednio raz na poltorej godziny)
 _HAUNT_CHANCE = 1 / 90
+_BYE = "no to nara"
 _HAUNT_TALK_RE = re.compile(r"\b(?:nawiedz|duch|noc|wszed|wchodz|kanal|glos|strasz|slysz|opetan)")
 
 
@@ -74,13 +76,8 @@ class VoiceMixin:
             if ctx.guild is None:
                 return
 
-            session = self.voice_sessions.pop(ctx.guild.id, None)
-            if session is None or session.voice_client is None:
-                await ctx.respond("nie jestem na zadnym kanale")
-                return
-
-            await session.disconnect()
-            await ctx.respond("no to nara")
+            left = await self._leave_voice(ctx.guild.id)
+            await ctx.respond(_BYE if left else "nie jestem na zadnym kanale")
 
         @self.bridge_command(name="nawiedz")
         async def nawiedz(ctx: bridge.BridgeContext) -> None:
@@ -132,9 +129,13 @@ class VoiceMixin:
     async def reply_to_voice(self, session: VoiceSession, user: Any, text: str) -> None:
         """Odpowiedz na wypowiedz z kanalu glosowego: na czat (z cytatem) i na glos."""
         channel = self.get_channel(session.text_channel_id)
+        name = getattr(user, "display_name", None) or "ktoś z głosowego"
+        if tells_to_leave(text) and await self._leave_voice(session.guild.id):
+            if channel is not None:
+                await channel.send(f"> {name}: {discord.utils.escape_mentions(text)}\n{_BYE}")
+            return
         if channel is None:
             return
-        name = getattr(user, "display_name", None) or "ktoś z głosowego"
         text = truncate_words(text, _TURN_MAX_CHARS)
         if await self._radio_request(session.guild, channel, user, text, channel.send):
             return
@@ -162,6 +163,14 @@ class VoiceMixin:
         await draft.send(channel.send, lead=f"> {name}: {discord.utils.escape_mentions(text)}\n")
         await self._mark_lore_used(draft)
         await session.speak(draft.text)
+
+    async def _leave_voice(self, guild_id: int) -> bool:
+        """Wychodzi z kanalu glosowego. False, gdy bota na zadnym nie ma."""
+        session = self.voice_sessions.pop(guild_id, None)
+        if session is None or session.voice_client is None:
+            return False
+        await session.disconnect()
+        return True
 
     async def _join_voice(self, guild: discord.Guild, voice_channel: Any, text_channel_id: int) -> VoiceSession:
         previous = self.voice_sessions.pop(guild.id, None)

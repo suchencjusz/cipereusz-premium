@@ -220,6 +220,15 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         await self.bot.on_message(make_message(2, BOT, channel.sent[0], channel))
         self.assertEqual([turn.message_id for turn in self.bot.channel_history[5]], [1])
 
+    async def test_follow_up_still_knows_the_old_cipereusz(self) -> None:
+        channel = FakeChannel(5)
+        self.answers = ["taki głupszy brat", "w C++", "120"]
+        questions = ("czym był stary cipereusz?", "a w czym był napisany?", *"abcd", "ile to 15 razy 8")
+        for number, text in enumerate(questions, 1):
+            await self.bot.on_message(make_message(number, ZENOBI, text, channel, mentions=[BOT] if len(text) > 1 else []))
+        prompts = [request["messages"][0]["content"] for request in self.requests]
+        self.assertEqual(["STARY CIPEREUSZ" in prompt for prompt in prompts], [True, True, False])
+
     async def test_parallel_replies_ping_the_right_people(self) -> None:
         first, second = FakeChannel(5), FakeChannel(6)
         answers = {f"Zenobi: a\n{REPLY_REMINDER}": [("ping_target", "{}"), "dla zenobiego"],

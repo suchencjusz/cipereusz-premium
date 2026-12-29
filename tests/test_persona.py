@@ -77,6 +77,21 @@ class TestBuildPersona(unittest.TestCase):
             self.assertNotIn("CO UMIESZ", prompt)
             self.assertIn("oskarżenie o bycie botem", build_persona("jesteś botem", now=now))
 
+    def test_knows_the_old_cipereusz_only_when_asked(self) -> None:
+        for now in (self.day, self.night):
+            for text in (
+                "czym był stary cipereusz?", "jak działał stary cipek", "opowiedz o starym cipereuszu", "kto to CIPEK OG",
+                "co wiesz o swoim poprzedniku", "czym się różnisz od starego bota", "kto tu był przed tobą",
+                "jak działała stara wersja", "co to łańcuchy Markowa",
+            ):
+                with self.subTest(text=text):
+                    self.assertIn("STARY CIPEREUSZ", build_persona(text, now=now))
+            for text in ("siema stary", "stara cipka", "twoja stara to bot", "cipek co tam", "jesteś botem", "stary, bot się zaciął", "dawno cipka nie było", "uciekam przed tobą", ""):
+                with self.subTest(text=text):
+                    self.assertNotIn("STARY CIPEREUSZ", build_persona(text, now=now))
+        follow_up = build_persona("a w czym był napisany?", now=self.day, topic="czym był stary cipereusz? a w czym był napisany?")
+        self.assertIn("C++", follow_up)
+
     def test_night_always_has_limits_and_backs_off(self) -> None:
         self.assertIn("niepełnoletnich", build_persona("siema", now=self.night))
         self.assertIn("ktoś ma dość", build_persona("przestań już", now=self.night))

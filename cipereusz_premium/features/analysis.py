@@ -21,6 +21,8 @@ log = logging.getLogger(__name__)
 _ANALYSES_PER_NIGHT = 3
 _ANALYSES_MAX = 20
 _ANALYSES_MIN_MESSAGES = 500
+# zapytanie z WITH i kilkoma kolumnami nie miescilo sie w 400 i przychodzilo urwane
+_SQL_MAX_TOKENS = 1000
 
 
 def _analysis_embed(result: analysis.Analysis) -> discord.Embed:
@@ -31,7 +33,8 @@ def _analysis_embed(result: analysis.Analysis) -> discord.Embed:
     )
     embed.add_field(name="zapytanie", value=f"```sql\n{result.sql[:1000]}\n```", inline=False)
     tries = f"model trafił za {len(result.rejected) + 1}. razem; " if result.rejected else ""
-    embed.set_footer(text=f"{tries}policzone na archiwum wiadomości; nie wierzysz, sprawdź zapytanie")
+    note = f"{result.note}; " if result.note else ""
+    embed.set_footer(text=f"{tries}{note}policzone na archiwum wiadomości; nie wierzysz, sprawdź zapytanie")
     return embed
 
 
@@ -104,35 +107,59 @@ class AnalysisMixin:
                 await ctx.respond("archiwum jest wyłączone (ARCHIVE_ENABLED=0)", ephemeral=True)
                 return
             if zapytanie.strip().lower() == "pomoc":
-                await ctx.respond(f"```\n{await self._analysis_schema(ctx.guild)}\n```", ephemeral=True)
+                await ctx.respond(f"```\n{await self._analysis_schema(ctx.guild, await self._analysis_voice(ctx.guild))}\n```", ephemeral=True)
                 return
             channels = {channel.id: channel.name for channel in ctx.guild.text_channels}
+            voice = await self._analysis_voice(ctx.guild)
             try:
                 columns, rows = await asyncio.to_thread(
-                    analysis.run_query, self.archive.path, ctx.guild.id, channels, analysis.extract_sql(zapytanie)
+                    analysis.run_query, self.archive.path, ctx.guild.id, channels, analysis.extract_sql(zapytanie), voice
                 )
             except analysis.QueryError as exc:
                 await ctx.respond(f"błąd: {exc}", ephemeral=True)
                 return
             await ctx.respond(f"```\n{analysis.format_table(columns, rows)[:1900]}\n```", ephemeral=True)
 
-    async def _analysis_schema(self, guild: discord.Guild) -> str:
+    async def _analysis_voice(self, guild: discord.Guild) -> analysis.Voice | None:
+        """Dziennik glosowego do zapytan; None, gdy jest wylaczony albo jeszcze pusty."""
+        if not self.voicelog.is_open:
+            return None
+        # zeby siedzacy teraz mieli wizyte do tej chwili, a nie do ostatniej minuty
+        await self._log_voice(guild)
+        since = await self.voicelog.first(guild.id)
+        if since is None:
+            return None
+        hidden = frozenset(
+            channel.id for channel in [*guild.voice_channels, *guild.stage_channels]
+            if not channel.permissions_for(guild.default_role).view_channel
+        )
+        return analysis.Voice(self.voicelog.path, since, hidden)
+
+    async def _analysis_schema(self, guild: discord.Guild, voice: analysis.Voice | None) -> str:
         count, first, last = await self.archive.summary(guild.id)
-        return analysis.schema(count, self._day(first) if first else "-", self._day(last) if last else "-")
+        return analysis.schema(count, self._day(first) if first else "-", self._day(last) if last else "-",
+                               self._day(voice.since) if voice else "")
 
     async def _analyze(self, guild: discord.Guild, question: str, *, background: bool = False) -> analysis.Analysis | str:
         """Model pisze SQL, bot liczy, a przy bledzie model dostaje go z powrotem (najwyzej 3 proby)."""
-        system = analysis.SQL_PROMPT.format(schema=await self._analysis_schema(guild), examples=analysis.examples_text())
+        voice = await self._analysis_voice(guild)
+        system = analysis.SQL_PROMPT.format(
+            schema=await self._analysis_schema(guild, voice), examples=analysis.examples_text(voice=voice is not None)
+        )
         channels = {channel.id: channel.name for channel in getattr(guild, "text_channels", ())}
         request, error = f"PYTANIE: {question}", ""
         rejected: list[tuple[str, str]] = []
         try:
             for _ in range(3):
-                draft = await self.llm.write_script(system, request, 400, background=background)
+                draft = await self.llm.write_script(system, request, _SQL_MAX_TOKENS, background=background)
+                if (reason := analysis.no_data(draft)) is not None:
+                    return f"nie mam danych, żeby to policzyć: {truncate_words(reason, 300)}" if reason else "nie mam danych, żeby to policzyć"
                 sql = analysis.extract_sql(draft)
                 try:
+                    if analysis.is_cut(draft):
+                        raise analysis.QueryError("zapytanie urwane w połowie, napisz dużo krótsze")
                     columns, rows = await asyncio.to_thread(
-                        analysis.run_query, self.archive.path, guild.id, channels, sql
+                        analysis.run_query, self.archive.path, guild.id, channels, sql, voice
                     )
                     break
                 except analysis.QueryError as exc:
@@ -143,8 +170,11 @@ class AnalysisMixin:
             else:
                 return f"nie umiem tego policzyć, ostatni błąd: {error}"
             result = analysis.Analysis(question, sql, columns, rows, rejected=rejected)
+            if voice is not None and analysis.uses_voice(sql):
+                result.note = f"dane o głosowym dopiero od {self._day(voice.since)}"
+            basis = f"\n\nZASTRZEŻENIE: {result.note}" if result.note else ""
             result.summary = truncate_words(await self.llm.write_script(
-                analysis.SUMMARY_PROMPT, f"PYTANIE: {question}\n\nWYNIK:\n{result.table}", 300, background=background,
+                analysis.SUMMARY_PROMPT, f"PYTANIE: {question}\n\nWYNIK:\n{result.table}{basis}", 300, background=background,
             ), 600)
         except _NO_MODEL:
             log.warning("analiza: zaden model nie odpowiedzial", exc_info=True)
@@ -183,7 +213,7 @@ class AnalysisMixin:
         asked: list[str] = json.loads(await self.memory.get_setting(asked_key) or "[]")
         text = await self.llm.write_script(
             analysis.QUESTIONS_PROMPT.format(
-                count=_ANALYSES_PER_NIGHT, schema=await self._analysis_schema(guild),
+                count=_ANALYSES_PER_NIGHT, schema=await self._analysis_schema(guild, await self._analysis_voice(guild)),
                 pieces=analysis.pieces_text(await self._analysis_words(guild), self._analysis_channels(guild)),
                 asked="; ".join(asked[-40:]) or "nic",
             ),

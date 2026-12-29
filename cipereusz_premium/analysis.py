@@ -1,7 +1,7 @@
 """Analizy archiwum: model pisze zapytanie SQL, bot liczy je na kopii tylko do odczytu, model komentuje liczby.
 
-Model widzi tylko widok `wiadomosci` z jednego serwera. Baza jest otwarta tylko do odczytu,
-autoryzator wpuszcza wylacznie czytanie tabeli z wiadomosciami, a zapytanie ma limit czasu i wierszy.
+Model widzi tylko widoki jednego serwera: `wiadomosci` i, gdy dziala dziennik glosowego, `glosowy`.
+Baza jest otwarta tylko do odczytu, autoryzator wpuszcza wylacznie czytanie tabel z wiadomosciami i wizytami, a zapytanie ma limit czasu i wierszy.
 """
 
 from __future__ import annotations
@@ -24,12 +24,15 @@ Piszesz jedno zapytanie SQLite, które odpowie na pytanie o czat grupy znajomych
 {schema}
 
 ZASADY:
-- tylko jedno zapytanie SELECT (może zaczynać się od WITH), tylko do tabeli wiadomosci
+- tylko jedno zapytanie SELECT (może zaczynać się od WITH), tylko do tabel opisanych wyżej; krótkie, do 25 linii
 - wynik najwyżej 15 wierszy: zawsze ORDER BY i LIMIT; kolumny nazwij po polsku (AS ...)
 - treści wiadomości nie wypisuj w całości, licz je albo szukaj w nich słów: lower(tresc) LIKE '%slowo%'
 - lower() nie zmienia polskich wielkich liter (Ż, Ł, Ś), więc słowa szukaj bez polskich znaków, gdy się da
 - liczby z przecinkiem zaokrąglaj: ROUND(..., 1); procenty licz jako 100.0 * SUM(warunek) / COUNT(*)
+- obok procentu podaj w osobnej kolumnie liczby, z których powstał; na pytanie "kto" wypisz nicki
 - na dniach i godzinach działają date(), julianday(), strftime(); okna typu LAG() OVER (ORDER BY kiedy) też
+- treść mówi tylko o tym, co ktoś napisał: nie zgaduj z niej, co robił ani gdzie był
+- gdy opisane kolumny nie zawierają tego, o co jest pytanie, zamiast zapytania napisz: BRAK DANYCH: krótki powód
 - odpowiedz samym zapytaniem w bloku ```sql, bez wyjaśnień
 
 PRZYKŁADY DOBRYCH ZAPYTAŃ:
@@ -119,11 +122,32 @@ EXAMPLES = (
      "COUNT(*) AS wiadomosci, COUNT(DISTINCT autor) AS osoby FROM wiadomosci "
      "WHERE dzien >= date('now', '-60 days') GROUP BY okres ORDER BY okres"),
 )
+# tylko gdy jest dziennik glosowego
+VOICE_EXAMPLES = (
+    ("Kto pisze, siedząc na głosowym, i jaki to procent wszystkich piszących?",
+     "WITH osoby AS (SELECT MAX(autor) AS autor, SUM(na_glosowym) AS ile FROM wiadomosci "
+     "WHERE na_glosowym IS NOT NULL GROUP BY osoba_id) SELECT autor AS kto, ile AS wiadomosci_z_glosowego, "
+     "(SELECT SUM(ile > 0) || ' z ' || COUNT(*) FROM osoby) AS ile_osob, "
+     "(SELECT ROUND(100.0 * SUM(ile > 0) / COUNT(*), 1) FROM osoby) AS procent_osob "
+     "FROM osoby WHERE ile > 0 ORDER BY ile DESC LIMIT 15"),
+    ("Na którym kanale głosowym siedzimy najdłużej?",
+     "SELECT kanal, ROUND(SUM(minuty) / 60, 1) AS osobogodziny, COUNT(DISTINCT osoba_id) AS osoby "
+     "FROM glosowy GROUP BY kanal ORDER BY osobogodziny DESC LIMIT 5"),
+)
 
 _WEEKDAYS = ("niedziela", "poniedziałek", "wtorek", "środa", "czwartek", "piątek", "sobota")
-_FORBIDDEN = re.compile(r"\b(messages|pokes|voice_hours|complete_channels|sqlite_\w*|pragma|attach)\b", re.IGNORECASE)
+_FORBIDDEN = re.compile(r"\b(messages|visits|pokes|voice_hours|complete_channels|sqlite_\w*|pragma|attach)\b", re.IGNORECASE)
 _OTHER_TABLES = {"pokes", "voice_hours", "complete_channels"}
 _ALLOWED_ACTIONS = {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION, sqlite3.SQLITE_RECURSIVE}
+
+
+@dataclass(slots=True)
+class Voice:
+    """Dziennik glosowego: plik bazy, pierwsza zapisana chwila i kanaly, ktorych nie widzi caly serwer."""
+
+    path: str
+    since: float
+    hidden: frozenset[int] = frozenset()
 
 
 class QueryError(Exception):
@@ -139,6 +163,8 @@ class Analysis:
     summary: str = ""
     # odrzucone wczesniej zapytania i powody, do testow admina
     rejected: list[tuple[str, str]] = field(default_factory=list)
+    # zastrzezenie do liczb, np. od kiedy sa dane
+    note: str = ""
 
     @property
     def table(self) -> str:
@@ -147,20 +173,23 @@ class Analysis:
     def to_json(self) -> dict[str, Any]:
         return {"question": self.question, "sql": self.sql, "columns": self.columns,
                 "rows": [list(row) for row in self.rows], "summary": self.summary,
-                "rejected": [list(pair) for pair in self.rejected]}
+                "rejected": [list(pair) for pair in self.rejected], "note": self.note}
 
     @classmethod
     def from_json(cls, data: Mapping[str, Any]) -> "Analysis":
         return cls(data["question"], data["sql"], list(data["columns"]), [tuple(row) for row in data["rows"]],
-                   data.get("summary", ""), [tuple(pair) for pair in data.get("rejected", [])])
+                   data.get("summary", ""), [tuple(pair) for pair in data.get("rejected", [])],
+                   data.get("note", ""))
 
 
-def schema(count: int, first: str, last: str) -> str:
-    return (
+def schema(count: int, first: str, last: str, voice_since: str = "") -> str:
+    """voice_since: od kiedy jest dziennik glosowego, puste, gdy go nie ma."""
+    text = (
         "Tabela wiadomosci, jedna wiadomość człowieka w wierszu (bez botów):\n"
         "- id: numer wiadomości\n"
         "- kanal: nazwa kanału\n"
         "- autor: nick autora\n"
+        "- osoba_id: stały numer autora\n"
         "- kiedy: data i godzina jako tekst 'RRRR-MM-DD GG:MM:SS', czas polski\n"
         "- dzien: data jako tekst 'RRRR-MM-DD'\n"
         "- godzina: liczba 0-23\n"
@@ -169,12 +198,31 @@ def schema(count: int, first: str, last: str) -> str:
         "- dlugosc: liczba znaków wiadomości\n"
         f"Dane od {first} do {last}, razem {count} wiadomości."
     )
+    if not voice_since:
+        return f"{text}\nO tym, kto siedział na kanale głosowym, nie ma żadnych danych."
+    return (
+        f"{text}\n"
+        "Dodatkowa kolumna w wiadomosci:\n"
+        "- na_glosowym: 1, gdy autor w chwili pisania siedział na kanale głosowym, 0, gdy nie, "
+        f"NULL przed {voice_since}, bo wtedy tego nie zapisywano; pytając o głosowy, "
+        "zawsze dodaj WHERE na_glosowym IS NOT NULL\n\n"
+        "Tabela glosowy, jeden pobyt osoby na kanale głosowym w wierszu:\n"
+        "- osoba_id: ten sam numer co w wiadomosci\n"
+        "- autor: nick osoby\n"
+        "- kanal: nazwa kanału głosowego\n"
+        "- wejscie, wyjscie: tekst 'RRRR-MM-DD GG:MM:SS', czas polski\n"
+        "- dzien: dzień wejścia 'RRRR-MM-DD'\n"
+        "- minuty: długość pobytu\n"
+        f"Dane o głosowym są dopiero od {voice_since}, bez kanału afk i bez kanałów prywatnych."
+    )
 
 
-def examples_text(count: int = 5, rng: random.Random | None = None) -> str:
+def examples_text(count: int = 5, rng: random.Random | None = None, *, voice: bool = False) -> str:
     """Kilka przykladow na raz; pierwsze trzy (proste) zawsze, reszta losowa, zeby prompt nie puchl."""
     rng = rng or random.Random()
     chosen = list(EXAMPLES[:3]) + rng.sample(EXAMPLES[3:], max(0, min(count, len(EXAMPLES)) - 3))
+    if voice:
+        chosen += VOICE_EXAMPLES
     return "\n\n".join(f"-- {question}\n{sql}" for question, sql in chosen)
 
 
@@ -194,9 +242,25 @@ def pieces_text(words: Iterable[str] = (), channels: Iterable[str] = (), count: 
 
 
 def extract_sql(text: str) -> str:
-    match = re.search(r"```(?:sql)?\s*(.*?)```", text, re.DOTALL | re.IGNORECASE)
+    # bez konca bloku tez, zeby model dostal z powrotem samo zapytanie
+    match = re.search(r"```(?:sql)?\s*(.*?)(?:```|$)", text, re.DOTALL | re.IGNORECASE)
     sql = (match[1] if match else text).strip()
     return sql.rstrip(";").strip()
+
+
+def is_cut(text: str) -> bool:
+    """Otwarty i niezamkniety blok kodu: modelowi skonczyly sie tokeny w polowie zapytania."""
+    return text.count("```") % 2 == 1
+
+
+def no_data(text: str) -> str | None:
+    """Powod, gdy model przyznal, ze w tabelach nie ma tego, o co pytano."""
+    match = re.match(r"\W*brak danych\b[\s:*.,-]*(.*)", text, re.DOTALL | re.IGNORECASE)
+    return " ".join(match[1].replace("`", "").split()) if match else None
+
+
+def uses_voice(sql: str) -> bool:
+    return re.search(r"\b(na_glosowym|glosowy)\b", sql, re.IGNORECASE) is not None
 
 
 def check_sql(sql: str) -> None:
@@ -206,23 +270,39 @@ def check_sql(sql: str) -> None:
         raise QueryError("tylko jedno zapytanie, bez średników")
     found = _FORBIDDEN.search(sql)
     if found:
-        raise QueryError(f"nie wolno używać {found[0]}, jest tylko tabela wiadomosci")
+        raise QueryError(f"nie wolno używać {found[0]}, są tylko tabele z opisu")
 
 
-def _wrap(sql: str, channels: int) -> str:
-    """Doklejka widoku wiadomosci przed zapytanie modelu (tez gdy samo zaczyna sie od WITH)."""
+def _wrap(sql: str, channels: int, voice: Voice | None = None) -> str:
+    """Doklejka widokow przed zapytanie modelu (tez gdy samo zaczyna sie od WITH)."""
     values = ", ".join("(?, ?)" for _ in range(channels)) if channels else ""
     known = f"kanaly(channel_id, nazwa) AS (VALUES {values})" if channels else (
         "kanaly(channel_id, nazwa) AS (SELECT NULL, NULL WHERE 0)"
     )
     weekday = " ".join(f"WHEN '{index}' THEN '{name}'" for index, name in enumerate(_WEEKDAYS))
+    on_voice, visits = "NULL", ""
+    if voice is not None:
+        shown = "v.public AND NOT v.afk AND v.channel_id NOT IN ({})".format(", ".join(str(int(i)) for i in voice.hidden))
+        # wizyty jednej osoby nie zachodza na siebie, wiec wystarczy ostatnia zaczeta przed wiadomoscia
+        on_voice = (
+            f"CASE WHEN m.at >= {float(voice.since)!r} THEN COALESCE((SELECT v.end >= m.at AND {shown} "
+            "FROM dziennik.visits v WHERE v.guild_id = m.guild_id AND v.user_id = m.author_id AND v.start <= m.at "
+            "ORDER BY v.start DESC LIMIT 1), 0) END"
+        )
+        visits = (
+            ", glosowy AS (SELECT v.user_id AS osoba_id, v.name AS autor, v.channel AS kanal, "
+            "datetime(v.start, 'unixepoch', 'localtime') AS wejscie, datetime(v.end, 'unixepoch', 'localtime') AS wyjscie, "
+            "date(v.start, 'unixepoch', 'localtime') AS dzien, (v.end - v.start) / 60.0 AS minuty "
+            f"FROM dziennik.visits v WHERE v.guild_id = ? AND {shown})"
+        )
     view = (
-        "wiadomosci AS (SELECT m.id AS id, COALESCE(k.nazwa, 'inny') AS kanal, m.author AS autor, "
+        "wiadomosci AS (SELECT m.id AS id, COALESCE(k.nazwa, 'inny') AS kanal, m.author AS autor, m.author_id AS osoba_id, "
         "datetime(m.at, 'unixepoch', 'localtime') AS kiedy, date(m.at, 'unixepoch', 'localtime') AS dzien, "
         "CAST(strftime('%H', m.at, 'unixepoch', 'localtime') AS INTEGER) AS godzina, "
         f"CASE strftime('%w', m.at, 'unixepoch', 'localtime') {weekday} END AS dzien_tygodnia, "
-        "m.content AS tresc, length(m.content) AS dlugosc "
-        "FROM messages m LEFT JOIN kanaly k ON k.channel_id = m.channel_id WHERE m.guild_id = ?)"
+        "m.content AS tresc, length(m.content) AS dlugosc, "
+        f"{on_voice} AS na_glosowym "
+        "FROM messages m LEFT JOIN kanaly k ON k.channel_id = m.channel_id WHERE m.guild_id = ?)" + visits
     )
     match = re.match(r"(?is)^\s*with\s+(recursive\s+)?", sql)
     if match:
@@ -230,10 +310,14 @@ def _wrap(sql: str, channels: int) -> str:
     return f"WITH {known}, {view} {sql}"
 
 
-def run_query(path: str, guild_id: int, channels: Mapping[int, str], sql: str) -> tuple[list[str], list[tuple]]:
+def run_query(
+    path: str, guild_id: int, channels: Mapping[int, str], sql: str, voice: Voice | None = None
+) -> tuple[list[str], list[tuple]]:
     """Liczy zapytanie na bazie tylko do odczytu. Rzuca QueryError z powodem po polsku."""
     check_sql(sql)
     params: list[Any] = [value for item in channels.items() for value in item] + [guild_id]
+    if voice is not None:
+        params.append(guild_id)
     connection = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True, check_same_thread=False)
     deadline = time.monotonic() + TIMEOUT
 
@@ -246,9 +330,11 @@ def run_query(path: str, guild_id: int, channels: Mapping[int, str], sql: str) -
         return sqlite3.SQLITE_OK
 
     try:
+        if voice is not None:
+            connection.execute("ATTACH ? AS dziennik", (f"{Path(voice.path).resolve().as_uri()}?mode=ro",))
         connection.set_authorizer(authorize)
         connection.set_progress_handler(lambda: int(time.monotonic() > deadline), 10_000)
-        cursor = connection.execute(_wrap(sql, len(channels)), params)
+        cursor = connection.execute(_wrap(sql, len(channels), voice), params)
         rows = cursor.fetchmany(MAX_ROWS)
         columns = [column[0] for column in cursor.description or ()]
     except sqlite3.Error as exc:

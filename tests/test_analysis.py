@@ -10,6 +10,7 @@ try:
     from cipereusz_premium.bot import CipekBot
     from cipereusz_premium.features.analysis import _analysis_embed
     from cipereusz_premium.config import load_config
+    from cipereusz_premium.voicelog import Presence, VoiceLog
 except ImportError as exc:
     raise unittest.SkipTest(f"brak zaleznosci: {exc}")
 
@@ -47,6 +48,43 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
             "WITH dni AS (SELECT dzien_tygodnia, COUNT(*) AS ile FROM wiadomosci GROUP BY 1) SELECT SUM(ile) FROM dni"
         )
         self.assertEqual(result, [(300,)])
+
+    async def test_voice_log_says_who_wrote_while_sitting(self) -> None:
+        log = VoiceLog(f"{self.archive.path}.voice")
+        await log.open()
+        self.addAsyncCleanup(log.close)
+        guild, start = 3, START + 1000
+        # 1 siedzi do 600, potem przechodzi na afk; 2 siedzi na prywatnym; 3 na kanale pozniej ukrytym; 4 nigdzie
+        def at(channel: int, user: int, **extra) -> Presence:
+            return Presence(user, f"osoba{user}", channel, f"glos{channel}", **extra)
+        others = [at(8, 2, public=False), at(9, 3, public=True)]
+        for offset in range(0, 601, 100):
+            await log.sync(guild, [at(7, 1, public=True), *others], start + offset)
+        for offset in range(700, 1001, 100):
+            await log.sync(guild, [at(10, 1, public=True, afk=True), *others], start + offset)
+        await log.sync(guild, [], start + 1100)
+        times = [(1, -500), (4, -400), (1, 50), (1, 300), (1, 800), (1, 5000), (2, 300), (3, 300), (4, 300)]
+        await self.archive.add([
+            ArchivedMessage(900000 + i, guild, 5, user, f"osoba{user}", start + offset, "gadam na vc")
+            for i, (user, offset) in enumerate(times)
+        ])
+        voice = analysis.Voice(log.path, await log.first(guild), frozenset({9}))
+
+        def query(sql: str, source=voice):
+            return analysis.run_query(self.archive.path, guild, {}, sql, source)[1]
+
+        self.assertEqual(
+            query("SELECT na_glosowym FROM wiadomosci ORDER BY id"),
+            [(None,), (None,), (1,), (1,), (0,), (0,), (0,), (0,), (0,)],
+        )
+        # wiadomosci sprzed dziennika sie nie licza, a "vc" w tresci nic nie znaczy
+        self.assertEqual(query(analysis.VOICE_EXAMPLES[0][1]), [("osoba1", 2, "1 z 4", 25.0)])
+        self.assertEqual(query(analysis.VOICE_EXAMPLES[1][1])[0][0], "glos7")
+        self.assertEqual(query("SELECT autor, kanal, ROUND(minuty) FROM glosowy"), [("osoba1", "glos7", 12.0)])
+        self.assertEqual(query("SELECT COUNT(na_glosowym) FROM wiadomosci", None), [(0,)])
+        for sql in ("SELECT * FROM visits", "SELECT * FROM dziennik.visits", "SELECT * FROM dziennik.sqlite_master"):
+            with self.assertRaises(analysis.QueryError, msg=sql):
+                query(sql)
 
     async def test_only_reading_messages_is_allowed(self) -> None:
         for sql in (
@@ -124,13 +162,47 @@ class TestBotAnalysis(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.rows, [("ogolny", 400), ("inny", 200)])
         self.assertIn("nie wolno używać messages", self.requests[1]["messages"][-1]["content"])
         self.assertIn("ogolny | 400", self.requests[2]["messages"][-1]["content"])
-        self.assertIn("tabeli wiadomosci", self.requests[0]["messages"][0]["content"])
-        self.assertEqual(result.rejected[0][1], "nie wolno używać messages, jest tylko tabela wiadomosci")
+        self.assertIn("Tabela wiadomosci", self.requests[0]["messages"][0]["content"])
+        self.assertEqual(result.rejected[0][1], "nie wolno używać messages, są tylko tabele z opisu")
         self.assertEqual(analysis.Analysis.from_json(result.to_json()).rejected, result.rejected)
         embed = _analysis_embed(result)
         self.assertIn("2. razem", embed.footer.text)
         self.assertIn("400", embed.description)
         self.assertIn("SELECT kanal", embed.fields[0].value)
+
+    async def test_cut_query_is_not_run_and_gets_more_room(self) -> None:
+        # urwane przed WHERE nadal byloby poprawnym SQL, ale z falszywym wynikiem
+        self.answers = [
+            "```sql\nSELECT COUNT(*) AS ile FROM wiadomosci",
+            "```sql\nSELECT COUNT(*) AS ile FROM wiadomosci WHERE dlugosc = 2\n```",
+            "Tyle.",
+        ]
+        result = await self.bot._analyze(self.guild, "Ile razy xd?")
+        self.assertEqual(result.rows, [(150,)])
+        self.assertEqual(result.rejected, [(
+            "SELECT COUNT(*) AS ile FROM wiadomosci", "zapytanie urwane w połowie, napisz dużo krótsze",
+        )])
+        self.assertGreaterEqual(self.requests[0]["max_tokens"], 1000)
+
+    async def test_missing_data_is_admitted(self) -> None:
+        self.answers = ["BRAK DANYCH: nie wiadomo, kto siedział na głosowym."]
+        result = await self.bot._analyze(self.guild, "Kto pisze z głosowego?")
+        self.assertEqual(result, "nie mam danych, żeby to policzyć: nie wiadomo, kto siedział na głosowym.")
+        self.assertIn("nie ma żadnych danych", self.requests[0]["messages"][0]["content"])
+        self.assertNotIn("na_glosowym", self.requests[0]["messages"][0]["content"])
+
+    async def test_voice_question_uses_the_log_and_says_since_when(self) -> None:
+        await self.bot.voicelog.open()
+        self.addAsyncCleanup(self.bot.voicelog.close)
+        await self.bot.voicelog.sync(GUILD, [Presence(1, "Klakson", 7, "glosny", public=True)], START)
+        self.guild.voice_channels = self.guild.stage_channels = []
+        self.guild.unavailable = False
+        self.answers = [f"```sql\n{analysis.VOICE_EXAMPLES[0][1]}\n```", "Nikt."]
+        result = await self.bot._analyze(self.guild, "Kto pisze z głosowego?")
+        self.assertIn("na_glosowym", self.requests[0]["messages"][0]["content"])
+        self.assertIn("dopiero od 01.12.2025", self.requests[1]["messages"][-1]["content"])
+        self.assertIn("dopiero od 01.12.2025", _analysis_embed(result).footer.text)
+        self.assertEqual(analysis.Analysis.from_json(result.to_json()).note, result.note)
 
     async def test_gives_up_after_three_bad_queries(self) -> None:
         self.answers = ["DELETE FROM wiadomosci"] * 3

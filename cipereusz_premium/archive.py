@@ -303,16 +303,23 @@ class Archive:
         )
         return [Traffic(*row[:5]) for row in rows]
 
-    async def silences(self, guild_id: int, min_seconds: float, before: float, limit: int = 300) -> list[Silence]:
-        """Przerwy w pisaniu dluzsze niz min_seconds, od najnowszej, razem z wiadomoscia, ktora je przerwala."""
+    async def silences(
+        self, guild_id: int, min_seconds: float, before: float, limit: int = 300, channels: Iterable[int] | None = None
+    ) -> list[Silence]:
+        """Przerwy w pisaniu dluzsze niz min_seconds, od najnowszej, razem z wiadomoscia, ktora je przerwala.
+
+        Z channels liczy sie tylko pisanie na tych kanalach; limit -1 = wszystkie.
+        """
+        ids = list(channels) if channels is not None else []
+        only = f"AND channel_id IN ({','.join('?' * len(ids))})" if channels is not None else ""
         rows = await self._fetchall(
-            """
+            f"""
             SELECT previous, at, id, channel_id, author_id, author, content FROM (
-                SELECT *, LAG(at) OVER (ORDER BY at) AS previous FROM messages WHERE guild_id = ?
+                SELECT *, LAG(at) OVER (ORDER BY at) AS previous FROM messages WHERE guild_id = ? {only}
             )
             WHERE at - previous >= ? AND at < ? ORDER BY at DESC LIMIT ?
             """,
-            (guild_id, min_seconds, before, limit),
+            (guild_id, *ids, min_seconds, before, limit),
         )
         return [Silence(*row) for row in rows]
 

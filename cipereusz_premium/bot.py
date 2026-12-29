@@ -62,6 +62,7 @@ from .features.symbiosis import SymbiosisMixin
 from .features.tools import ToolsMixin
 from .features.voice import _BYE, VoiceMixin
 from .features.voicelog import VoiceLogMixin
+from .features.wreck import WreckMixin, WreckView
 
 log = logging.getLogger(__name__)
 
@@ -101,6 +102,7 @@ class CipekBot(
     RepostsMixin,
     StatsMixin,
     ToolsMixin,
+    WreckMixin,
     bridge.Bot,
 ):
     def __init__(self, config: BotConfig) -> None:
@@ -173,6 +175,9 @@ class CipekBot(
         self._ideas_lock = asyncio.Lock()
         self._double_lock = asyncio.Lock()
         self._evolution_lock = asyncio.Lock()
+        # jeden obrazek naraz, zeby seria komend nie zajela calego procesora
+        self._wreck_lock = asyncio.Lock()
+        self._wreck_next: dict[int, float] = {}
         self.jobs = Jobs()
         self._started_at = time.time()
         self._radio_on: set[int] = set()
@@ -228,6 +233,7 @@ class CipekBot(
         self._register_memes_commands()
         self._register_anomaly_commands()
         self._register_evolution_commands()
+        self._register_wreck_commands()
         self._register_report_commands()
         self._register_reposts_commands()
 
@@ -286,6 +292,7 @@ class CipekBot(
             if self.config.seismograph_enabled:
                 start(self.seismo_watchdog)
 
+        self.add_view(WreckView(self, store=True))
         # przed synchronizacja: jej blad nie zatrzymuje bota, a ponawianie dobijaloby limity discorda
         self._initialized = True
         await self.sync_commands()

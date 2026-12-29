@@ -88,6 +88,7 @@ class VoiceLog:
             )
             """,
             "CREATE INDEX IF NOT EXISTS visits_time ON visits (guild_id, end)",
+            "CREATE INDEX IF NOT EXISTS visits_user ON visits (guild_id, user_id, start)",
             "CREATE INDEX IF NOT EXISTS visits_active ON visits (guild_id) WHERE active",
         ):
             await self._connection.execute(statement)
@@ -119,6 +120,11 @@ class VoiceLog:
     async def visits(self, guild_id: int, since: float = 0.0) -> list[Visit]:
         """Wizyty, ktore trwaly jeszcze po since, od najstarszej."""
         return await self._visits("guild_id = ? AND end > ?", (guild_id, since))
+
+    async def first(self, guild_id: int) -> float | None:
+        """Poczatek najstarszej wizyty, czyli od kiedy wiadomo, kto siedzial."""
+        async with self._db.execute("SELECT MIN(start) FROM visits WHERE guild_id = ?", (guild_id,)) as cursor:
+            return (await cursor.fetchone())[0]
 
     async def sync(self, guild_id: int, present: Iterable[Presence], now: float) -> None:
         """Uzgadnia baze z tym, kto teraz siedzi: zamyka, przedluza i otwiera wizyty."""

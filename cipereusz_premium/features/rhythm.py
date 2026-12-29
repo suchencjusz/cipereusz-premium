@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections import Counter
 from datetime import datetime, timedelta
 from typing import Any
 
 import discord
-from discord.ext import bridge
+from discord.ext import bridge, commands
 
 from .. import rhythm
 from ..archive import Silence
@@ -17,6 +18,10 @@ from ..text import truncate_words, worth_learning
 from .common import _get_local_tz, _now, _now_local
 
 log = logging.getLogger(__name__)
+
+# od tylu godzin przerwy liczymy, kto przerwal cisze
+_SILENCE_HOURS = 6
+_TOP_SILENCES = 5
 
 
 def _duration(seconds: float) -> str:
@@ -43,6 +48,16 @@ class RhythmMixin:
                 color=discord.Color.dark_teal(),
             ).set_footer(text="gdy taka pora minie bez niczego, zauważę"))
 
+        @self.bridge_command(name="cisza")
+        @commands.cooldown(1, 15, commands.BucketType.guild)
+        async def cisza(ctx: bridge.BridgeContext) -> None:
+            """najdluzsze przerwy w pisaniu, czym sie skonczyly i kto najczesciej przerywa cisze"""
+            if ctx.guild is None or not self.archive.is_open:
+                await ctx.respond("to dziala tylko na serwerze z archiwum", ephemeral=True)
+                return
+            await ctx.defer()
+            await ctx.respond(**await self._silence_reply(ctx.guild.id, ctx.channel))
+
         @self.bridge_command(name="detonator")
         async def detonator(ctx: bridge.BridgeContext) -> None:
             """ktore zaczepki bota (mem, obrazek, zaczepka, pytanie) naprawde budza serwer"""
@@ -60,6 +75,48 @@ class RhythmMixin:
                 "0,5 = zaczepka nic nie zmienia, mniej = budzi. najczęściej wybieram to, co budzi"
             ))
             await ctx.respond(embed=embed)
+
+    async def _silence_reply(self, guild_id: int, channel: Any) -> dict[str, Any]:
+        """Tylko kanaly, ktore widza wszyscy czytajacy odpowiedz."""
+        visible = {
+            channel_id for channel_id in await self.archive.channels(guild_id) if self._can_show_from(channel_id, channel)
+        }
+        with self.jobs.track("szuka ciszy na czacie"):
+            silences = await self.archive.silences(
+                guild_id, _SILENCE_HOURS * 3600, before=time.time(), limit=-1, channels=visible
+            )
+            if not silences:
+                return {"content": f"nie było tu jeszcze {_SILENCE_HOURS} godzin ciszy, a przynajmniej nie ma jej w archiwum"}
+            rows = await self.archive.hourly(guild_id, visible)
+            names = await self.archive.author_names(guild_id)
+
+        longest = []
+        for place, silence in enumerate(sorted(silences, key=lambda one: one.seconds, reverse=True)[:_TOP_SILENCES], 1):
+            text = discord.utils.escape_markdown(truncate_words(" ".join(silence.content.split()), 120))
+            link = f"https://discord.com/channels/{guild_id}/{silence.channel_id}/{silence.message_id}"
+            longest.append(
+                f"{place}. **{_duration(silence.seconds)}**, do [<t:{int(silence.end)}:f>]({link})\n"
+                f"{discord.utils.escape_markdown(names[silence.author_id])}: {f'„{text}”' if text else 'wiadomość bez tekstu'}"
+            )
+
+        # kto duzo pisze, ten i cisze przerywa czesciej, stad porownanie z udzialem w wiadomosciach
+        written: Counter[int] = Counter()
+        for author, _name, _hour, count, _at in rows:
+            written[author] += count
+        breakers = [
+            f"{place}. **{discord.utils.escape_markdown(names[author])}**: {count} ({count / len(silences):.0%}), "
+            f"a pisze {written[author] / written.total():.0%} wiadomości"
+            for place, (author, count) in enumerate(
+                Counter(silence.author_id for silence in silences).most_common(_TOP_SILENCES), 1
+            )
+        ]
+        embed = discord.Embed(title="🤫 cisza na czacie", description="\n".join(longest), color=discord.Color.dark_teal())
+        embed.add_field(name="kto najczęściej przerywa ciszę", value="\n".join(breakers), inline=False)
+        embed.set_footer(text=(
+            f"przerwy od {_SILENCE_HOURS} h, noce też: {len(silences)}. liczę tylko kanały, które widzą wszyscy tutaj. "
+            "czego nie ma w archiwum, wygląda jak cisza"
+        ))
+        return {"embed": embed}
 
     async def _tape(self, guild: discord.Guild, now: datetime) -> Silence | None:
         """Ostatnia rownie dluga cisza w dzien (starsza niz doba), ktorej jeszcze nie wspominal."""

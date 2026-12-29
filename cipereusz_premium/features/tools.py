@@ -272,6 +272,30 @@ class ToolsMixin:
             return await self._symbiosis_facts(context, str(args.get("slowo") or ""))
 
         @self.tools.register(
+            name="wzor",
+            short="co pada zaraz po danym słowie",
+            trigger=r"\b(?:lancuch|po slow|nastepn\w* slow|zaraz po|dalej po|konczy(?:my|cie)? zdani)",
+            description=(
+                "Rysuje, jakie słowa ludzie na czacie zwykle piszą zaraz po danym słowie i co dalej. "
+                "Użyj przy: „co zwykle piszemy po słowie kebab”, „jakie słowo pada zaraz po idę”. "
+                "Nie do pytań, co pada gdzieś obok słowa ani ile razy padło."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {"slowo": {"type": "string", "description": "jedno slowo"}},
+                "required": ["slowo"],
+                "additionalProperties": False,
+            },
+        )
+        async def wzor(args: dict[str, Any]) -> str:
+            context = _tool_context.get()
+            if context is None or getattr(context.channel, "guild", None) is None:
+                return "to dziala tylko na serwerze"
+            if not self.archive.is_open:
+                return _ARCHIVE_OFF
+            return await self._chain_facts(context, str(args.get("slowo") or ""))
+
+        @self.tools.register(
             name="wedrowki",
             short="między którymi kanałami ludzie skaczą",
             trigger=r"\b(?:wedrow|przeskak|przeskok|skacz|skaka|szlak|dokad|kanal|(?:prze|u)ciek|przechodz|przenos)",

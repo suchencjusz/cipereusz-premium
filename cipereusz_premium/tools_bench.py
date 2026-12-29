@@ -49,6 +49,7 @@ CASES: dict[str, set[str]] = {
     "skąd się u nas wzięło słowo bambik": {"epidemia"},
     "z jakimi słowami trzyma się u nas szlifierka": {"symbioza"},
     "kto z kim tu zawsze pisze, a kto się mija": {"symbioza"},
+    "co u nas zwykle pada zaraz po słowie kebab": {"wzor"},
     "dokąd ludzie uciekają z ogólnego": {"wedrowki"},
     "między którymi kanałami najwięcej się skacze": {"wedrowki"},
     "kto najdłużej kiśnie na głosowym": {"glosowy"},

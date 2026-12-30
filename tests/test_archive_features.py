@@ -234,6 +234,44 @@ class TestBotArchive(unittest.IsolatedAsyncioTestCase):
         self.assertIn("nowych 3", report.sent[-1])
         self.assertIn("#zepsuty", report.sent[-1])
 
+    async def _night(self, guild: SimpleNamespace, day: int, hour: int = 3) -> None:
+        await self.bot._start_night_download(guild, datetime(2026, 12, day, hour))
+        await asyncio.gather(*self.bot._archive_tasks)
+
+    async def test_night_download_is_silent_and_reads_only_new_every_few_days(self) -> None:
+        channel = self._history(5, 3)
+        guild = SimpleNamespace(id=GUILD, me=None, text_channels=[channel])
+        await self._night(guild, 10, hour=12)
+        self.assertEqual(channel.history_args, {})
+        # za pierwszym razem cala historia, a zmieniona wczesniej tresc zostaje
+        await self.bot.archive.add([row(50_001, ZENOBI, 10, "poprawione")])
+        await self._night(guild, 10)
+        self.assertIsNone(channel.history_args["after"])
+        messages = await self.bot.archive.messages(GUILD)
+        self.assertEqual(sorted(m.content for m in messages), ["poprawione", "wiadomość 2", "wiadomość 3"])
+
+        channel.history_args = {}
+        await self._night(guild, 12)
+        self.assertEqual(channel.history_args, {})
+        await self._night(guild, 13)
+        age = datetime.now(timezone.utc) - channel.history_args["after"]
+        self.assertAlmostEqual(age.total_seconds(), 3600, delta=60)
+        self.assertEqual(channel.sent, [])
+
+    async def test_night_download_returns_next_night_after_error(self) -> None:
+        broken, working = FakeChannel(5), self._history(7, 3)
+        guild = SimpleNamespace(id=GUILD, me=None, text_channels=[broken, working])
+        with mock.patch.object(broken, "history", side_effect=RuntimeError("discord padł")):
+            with self.assertLogs("cipereusz_premium.features.archive", "ERROR"):
+                await self._night(guild, 10)
+        self.assertEqual((await self.bot.archive.summary(GUILD))[0], 3)
+        await self._night(guild, 10, hour=4)
+        self.assertEqual(broken.history_args, {})
+        await self._night(guild, 11)
+        self.assertIsNone(broken.history_args["after"])
+        self.assertIsNotNone(working.history_args["after"])
+        self.assertEqual(broken.sent + working.sent, [])
+
     async def test_tape_recalls_the_last_equally_long_silence(self) -> None:
         tz = timezone(timedelta(hours=1))
         old = datetime(2026, 11, 3, 12, tzinfo=tz).timestamp()

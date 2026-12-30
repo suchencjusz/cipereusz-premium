@@ -56,6 +56,7 @@ _HELP_ABILITIES = (
     ("co robię sam z siebie", (
         "• czasem się wtrącam, zaczepiam i wrzucam memy, zwłaszcza gdy jest cicho",
         "• zapisuję wiadomości, obrazki i to, kto kiedy siedzi na głosowym (bez nagrywania); z tego są komendy niżej",
+        "• jak admin ustawi kanał, hoduję tam organizmy, które jedzą wasze wiadomości",
         "• uczę się, kto jest kim: /pamiec pokazuje, co wiem o tobie, a skasować to może admin",
     )),
 )
@@ -335,6 +336,7 @@ class StatusMixin:
             ("sejsmograf", self.seismo_watchdog, config.archive_enabled and config.seismograph_enabled),
             ("sobowtór", self.double_watchdog, config.archive_enabled),
             ("indeks do /szukaj", self.search_watchdog, config.archive_enabled and config.search_enabled),
+            ("życie w kanałach", self.life_watchdog, True),
             ("opisy obrazków", self.describe_images, config.memes_enabled),
             ("ewolucja obrazków", self.evolution_watchdog, config.memes_enabled),
             ("własny język", self.language_watchdog, config.memes_enabled),

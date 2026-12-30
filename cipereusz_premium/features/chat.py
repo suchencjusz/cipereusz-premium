@@ -18,6 +18,7 @@ from ..voice import VoiceSession
 from .common import (
     _BUSY_REPLY,
     _NO_MODEL,
+    FOUND_MARK,
     REMINDER_MARK,
     _TURN_MAX_CHARS,
     Draft,
@@ -111,7 +112,7 @@ class ChatMixin:
         if self.user is not None and message.author.id == self.user.id:
             # cytat rozpoznanej mowy jest juz w historii jako wypowiedz tej osoby
             # a potwierdzenie przypomnienia dokleja kod, model by je zmyslal
-            text = "\n".join(line for line in text.splitlines() if not line.startswith((">", REMINDER_MARK)))
+            text = "\n".join(line for line in text.splitlines() if not line.startswith((">", REMINDER_MARK, FOUND_MARK)))
             # linki do gifow i doklejone oznaczenia to robota kodu, model by je kopiowal
             text = drop_name_pings(drop_urls(text), [user.display_name for user in message.mentions])
         elif any(_is_image_attachment(attachment) for attachment in message.attachments):
@@ -355,7 +356,7 @@ class ChatMixin:
             image_url="" if context.meme is not None else context.image_url,
             lore=lore,
             meme=context.meme,
-            note=await self._reminders_note(context),
+            note="\n".join(filter(None, (await self._reminders_note(context), context.found_line))),
         )
 
     async def _mark_lore_used(self, draft: Draft) -> None:

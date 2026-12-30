@@ -37,7 +37,7 @@ _HELP_GROUPS = (
     ("archiwum", ("duch", "rytm", "cisza", "detonator", "nauka", "sejsmograf", "kosmos", "sobowtor", "bylo", "wedrowki", "szukaj", "rownolegly")),
     ("stan bota", ("api",)),
     ("głosowy", ("sad", "glosowy", "echo", "dolacz", "wyjdz")),
-    ("obrazki", ("masakra", "dziwadlo", "anomalia", "ewolucja", "jezyk")),
+    ("obrazki", ("plakat", "masakra", "dziwadlo", "anomalia", "ewolucja", "jezyk")),
 )
 _HELP_ABOUT = (
     "cipereusz premium, dla znajomych cipek: bot, który siedzi na serwerze jak jeszcze jeden kumpel, "
@@ -48,6 +48,7 @@ _HELP_ABILITIES = (
     ("bez komend: oznacz mnie albo odpowiedz na moją wiadomość", (
         "• pogadam, a jak wrzucisz obrazek, to go obejrzę",
         "• zrobię mema: „zrób z tego mema”",
+        "• skleję plakat: „zrób plakat na seans, dziś 20:00”, a potem odpowiadaj na niego, co zmienić",
         "• przypomnę: „za godzinę napisz mi, że obiad”",
         "• policzę: „kto tu najwięcej pisze”, „kto przesiaduje na głosowym”",
         "• znajdę dawną rozmowę: „kiedy kłóciliśmy się o pizzę?”",

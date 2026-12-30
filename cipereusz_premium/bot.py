@@ -10,6 +10,7 @@ import sys
 import time
 from collections import defaultdict, deque
 from datetime import datetime
+from pathlib import Path
 
 import discord
 from discord.ext import bridge, commands, tasks
@@ -25,6 +26,7 @@ from .logging_setup import setup_logging
 from .memory import MemoryStore, MessageRecord
 from .night import NightModel
 from .persona import force_mode
+from .poster import Posters
 from .search import Embedder, SearchIndex
 from .stt import SpeechToText, addresses_bot, tells_to_leave
 from .text import ChatTurn, worth_learning
@@ -55,6 +57,7 @@ from .features.memes import MemesMixin
 from .features.memory import MemoryMixin
 from .features.parallel import ParallelMixin
 from .features.pings import PingsMixin
+from .features.poster import PosterMixin, PosterView
 from .features.prophecy import ProphecyMixin
 from .features.radio import RadioMixin
 from .features.report import ReportMixin
@@ -115,6 +118,7 @@ class CipekBot(
     LifeMixin,
     ParallelMixin,
     PingsMixin,
+    PosterMixin,
     RemindersMixin,
     ReportMixin,
     RepostsMixin,
@@ -203,6 +207,9 @@ class CipekBot(
         # jeden obrazek naraz, zeby seria komend nie zajela calego procesora
         self._wreck_lock = asyncio.Lock()
         self._wreck_next: dict[int, float] = {}
+        self.posters = Posters(Path(config.images_dir) / "plakaty")
+        self._poster_lock = asyncio.Lock()
+        self._poster_next: dict[int, float] = {}
         self.jobs = Jobs()
         self._started_at = time.time()
         # radio albo sad: jedna audycja naraz na serwerze
@@ -276,6 +283,7 @@ class CipekBot(
         self._register_language_commands()
         self._register_life_commands()
         self._register_wreck_commands()
+        self._register_poster_commands()
         self._register_report_commands()
         self._register_reposts_commands()
 
@@ -340,6 +348,7 @@ class CipekBot(
                 start(self.search_watchdog)
 
         self.add_view(WreckView(self, store=True))
+        self.add_view(PosterView(self, store=True))
         # przed synchronizacja: jej blad nie zatrzymuje bota, a ponawianie dobijaloby limity discorda
         self._initialized = True
         await self.sync_commands()

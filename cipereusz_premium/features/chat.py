@@ -380,6 +380,8 @@ class ChatMixin:
 
             if await self._radio_request(message.guild, message.channel, message.author, content, say):
                 return
+            if await self._poster_request(message, content):
+                return
 
         async with message.channel.typing():
             prompt = f"{message.author.display_name}: {content}"

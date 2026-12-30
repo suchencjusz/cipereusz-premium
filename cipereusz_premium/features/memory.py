@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from typing import Any
@@ -69,8 +70,10 @@ class MemoryMixin:
                 archived = await self.archive.forget_user(kto.id) if self.archive.is_open else 0
                 self._parallel.clear()
                 visits = await self.voicelog.forget_user(kto.id) if self.voicelog.is_open else 0
+                async with self._poster_lock:
+                    posters = await asyncio.to_thread(self.posters.forget_user, kto.id)
                 message = (
-                    f"skasowane: profil, wspomnienia ({removed}), obrazki ({pictures}), "
+                    f"skasowane: profil, wspomnienia ({removed}), obrazki ({pictures}), plakaty ({posters}), "
                     f"wiadomości w archiwum ({archived}) i wizyty na głosowym ({visits}) {kto.display_name}"
                 )
             else:

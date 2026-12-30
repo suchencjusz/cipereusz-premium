@@ -8,7 +8,7 @@ from unittest import mock
 try:
     import discord
 
-    from cipereusz_premium.stt import STT_PROMPT, SpeechToText, addresses_bot, tells_to_leave, to_wav, to_whisper_audio
+    from cipereusz_premium.stt import STT_PROMPT, SpeechToText, addresses_bot, tells_to_leave, told_aloud_to_leave, to_wav, to_whisper_audio
     from cipereusz_premium.voice import SpeechCollector, VoiceSession
 except ImportError as exc:
     raise unittest.SkipTest(f"brak zaleznosci: {exc}")
@@ -42,6 +42,18 @@ class TestTellsToLeave(unittest.TestCase):
                      "cipek jak był wypad", "cipek planuję wypad w góry", "cipek, wypad na piwo?", "cipek elo"):
             with self.subTest(text=text):
                 self.assertFalse(tells_to_leave(text))
+
+
+    def test_forgives_misheard_words(self) -> None:
+        # tak lokalny whisper zapisal te rozkazy z syntezatora
+        for text in ("Cipek wypierdalej.", "Cipereusz wypierdala.", "Cipek spier dalej.", "Cipek, wejdź.",
+                     "Cipek, wyjść z kanału.", "Cipek, wyć z kanału.", "Cipek, gwypad.", "Cipek wypierdala istą."):
+            with self.subTest(text=text):
+                self.assertTrue(told_aloud_to_leave(text))
+        for text in ("Cipek, nie wypierdalej.", "cipek co ty odpierdalasz", "cipek ona odpierdala", "cipek wejdź na stronę",
+                     "cipek, jak wyjść z długów", "cipek elo", "wypierdalej", "cipek pierdolisz"):
+            with self.subTest(text=text):
+                self.assertFalse(told_aloud_to_leave(text))
 
 
 class TestSpeechCollector(unittest.TestCase):
@@ -98,6 +110,23 @@ class TestSpeechToText(unittest.IsolatedAsyncioTestCase):
         stt = self._stt("hybrid", local="cipek co tam", groq=RuntimeError("limit"))
         self.assertEqual(await stt.hear(pcm(1, 3000)), "cipek co tam")
 
+    async def test_leaving_needs_no_groq_unless_the_name_is_unclear(self) -> None:
+        stt = self._stt("hybrid", local="Cipek wypierdalej.", groq="nie powinno")
+        self.assertEqual(await stt.hear(pcm(1, 3000), only_leave=True), "Cipek wypierdalej.")
+        stt.llm.transcribe_audio.assert_not_awaited()
+
+        stt = self._stt("hybrid", local="Wypierdala i cipe.", groq="Wypierdalaj, cipek!")
+        self.assertEqual(await stt.hear(pcm(1, 3000), only_leave=True), "Wypierdalaj, cipek!")
+        stt = self._stt("hybrid", local="Wypierdala i cipe.", groq="wypierdalaj, cipo")
+        self.assertEqual(await stt.hear(pcm(1, 3000)), "")
+
+        stt = self._stt("hybrid", local="Cipek, wepak.", groq="Cipek, wypad!")
+        self.assertEqual(await stt.hear(pcm(1, 3000), only_leave=True), "Cipek, wypad!")
+
+        stt = self._stt("hybrid", local="cipek a co ty w ogóle sądzisz o pizzy", groq="nie powinno")
+        self.assertEqual(await stt.hear(pcm(1, 3000), only_leave=True), "")
+        stt.llm.transcribe_audio.assert_not_awaited()
+
     async def test_local_and_groq_modes(self) -> None:
         stt = self._stt("local", local="cipek co tam", groq="nie powinno")
         self.assertEqual(await stt.hear(pcm(1, 3000)), "cipek co tam")
@@ -119,7 +148,8 @@ class TestSpeechToText(unittest.IsolatedAsyncioTestCase):
 
 class TestVoiceSession(unittest.IsolatedAsyncioTestCase):
     def _session(self, heard: str) -> VoiceSession:
-        bot = SimpleNamespace(stt=SimpleNamespace(hear=mock.AsyncMock(return_value=heard)), reply_to_voice=mock.AsyncMock())
+        bot = SimpleNamespace(stt=SimpleNamespace(hear=mock.AsyncMock(return_value=heard)), reply_to_voice=mock.AsyncMock(),
+                              leave_when_told=mock.AsyncMock())
         return VoiceSession(bot, SimpleNamespace(id=1), text_channel_id=5)
 
     async def test_replies_only_when_addressed(self) -> None:
@@ -139,11 +169,18 @@ class TestVoiceSession(unittest.IsolatedAsyncioTestCase):
         session.guild.fetch_member.assert_awaited_once_with(10)
         session.bot.reply_to_voice.assert_awaited_once_with(session, ZENOBI, "cipek elo")
 
-    async def test_busy_bot_does_not_even_transcribe(self) -> None:
-        session = self._session("cipek")
+    async def test_busy_bot_only_listens_for_being_told_to_leave(self) -> None:
+        session = self._session("cipek co tam")
         session.busy = True
         await session.handle_speech(ZENOBI, pcm(1, 3000))
-        session.bot.stt.hear.assert_not_awaited()
+        session.bot.reply_to_voice.assert_not_awaited()
+        session.bot.leave_when_told.assert_not_awaited()
+
+        session = self._session("cipek wypierdalaj")
+        session.busy = True
+        await session.handle_speech(ZENOBI, pcm(1, 3000))
+        session.bot.stt.hear.assert_awaited_once_with(mock.ANY, only_leave=True)
+        session.bot.leave_when_told.assert_awaited_once_with(session, ZENOBI, "cipek wypierdalaj")
 
 
 if __name__ == "__main__":

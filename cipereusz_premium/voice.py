@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 import discord
 
-from .stt import SAMPLE_RATE, peak
+from .stt import SAMPLE_RATE, peak, told_aloud_to_leave
 from .text import speech_text
 
 if TYPE_CHECKING:
@@ -27,7 +27,7 @@ _BYTES_PER_SECOND = SAMPLE_RATE * 2 * 2
 # po tylu sekundach ciszy wypowiedz sie konczy
 _SILENCE_AFTER = 0.8
 # krotsze wypowiedzi (chrzakniecie, klik) nie ida do rozpoznawania mowy
-_MIN_SPEECH = 0.6
+_MIN_SPEECH = 0.4
 # dluzsze sa ciete, zeby jedna osoba nie blokowala odpowiedzi w nieskonczonosc
 _MAX_SPEECH = 15.0
 # glosnosc probki (int16), ponizej ktorej to cisza albo szum
@@ -115,7 +115,7 @@ class VoiceSession:
 
     Bot slucha kanalu od razu po dolaczeniu, zamienia wypowiedzi na tekst
     i odpowiada (na czat i glosem) tylko tym, ktorzy zwracaja sie do niego po imieniu.
-    Naraz jedna odpowiedz: kiedy bot odpowiada albo mowi, nowe wypowiedzi pomija.
+    Naraz jedna odpowiedz: kiedy bot odpowiada albo mowi, slucha tylko tego, czy ktos go nie wyprasza.
     """
 
     def __init__(self, bot: "CipekBot", guild: discord.Guild, text_channel_id: int) -> None:
@@ -181,26 +181,30 @@ class VoiceSession:
         while self.voice_client is not None:
             await asyncio.sleep(0.2)
             for user, pcm in self.collector.ready(time.monotonic()):
-                if not self.busy:
-                    asyncio.create_task(self.handle_speech(user, pcm))
+                asyncio.create_task(self.handle_speech(user, pcm))
             if not self._warned and self.collector.looks_encrypted():
                 self._warned = True
                 log.warning("voice: przychodzi sama cisza, odszyfrowanie glosu (DAVE) chyba nie dziala")
 
     async def handle_speech(self, user: Any, pcm: bytes) -> None:
         """Rozpoznaje wypowiedz i odpowiada, jesli byla do bota."""
-        if self.busy or self._waiting >= _MAX_WAITING:
+        if self._waiting >= _MAX_WAITING:
             return
         self._waiting += 1
         try:
-            text = await self.bot.stt.hear(pcm)
+            text = await self.bot.stt.hear(pcm, only_leave=self.busy)
         except Exception:
             log.warning("voice: rozpoznawanie mowy nieudane", exc_info=True)
             return
         finally:
             self._waiting -= 1
 
-        if not text or self.busy:
+        if not text:
+            return
+        if told_aloud_to_leave(text):
+            await self.bot.leave_when_told(self, await self._full_member(user), text)
+            return
+        if self.busy:
             return
         self.busy = True
         try:

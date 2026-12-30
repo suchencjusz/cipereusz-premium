@@ -35,7 +35,7 @@ _HELP_GROUPS = (
     ("słowa i osoby", ("kod", "slownik", "epidemia", "symbioza", "wzor", "cmentarz", "gramatyka")),
     ("archiwum", ("duch", "rytm", "cisza", "detonator", "sejsmograf", "kosmos", "sobowtor", "bylo", "wedrowki")),
     ("stan bota", ("status", "mysli", "api")),
-    ("głosowy", ("glosowy", "echo", "dolacz", "wyjdz")),
+    ("głosowy", ("sad", "glosowy", "echo", "dolacz", "wyjdz")),
     ("obrazki", ("masakra", "dziwadlo", "anomalia", "ewolucja")),
     ("admin", (
         "pobierz", "analiza", "sql", "noc", "zapomnij", "uczsie", "zbierzobrazki", "nawiedz", "pomysly", "wymysl", "teczka", "dbtest", "eksport",

@@ -37,6 +37,7 @@ from .features.archive import ArchiveMixin
 from .features.chain import ChainMixin
 from .features.chat import ChatMixin
 from .features.cosmos import CosmosMixin
+from .features.court import CourtMixin
 from .features.double import DoubleMixin
 from .features.echo import EchoMixin
 from .features.epidemic import EpidemicMixin
@@ -76,6 +77,7 @@ class CipekBot(
     VoiceMixin,
     VoiceLogMixin,
     RadioMixin,
+    CourtMixin,
     IdeasMixin,
     StatusMixin,
     ArchiveMixin,
@@ -180,6 +182,7 @@ class CipekBot(
         self._wreck_next: dict[int, float] = {}
         self.jobs = Jobs()
         self._started_at = time.time()
+        # radio albo sad: jedna audycja naraz na serwerze
         self._radio_on: set[int] = set()
         self._radio_next: dict[int, float] = {}
         self.archive = Archive(config.archive_path)
@@ -214,6 +217,7 @@ class CipekBot(
         self._register_voice_commands()
         self._register_voicelog_commands()
         self._register_radio_commands()
+        self._register_court_commands()
         self._register_ideas_commands()
         self._register_status_commands()
         self._register_archive_commands()

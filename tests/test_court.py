@@ -81,9 +81,32 @@ class TestCourt(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(court.drop_false_quotes(text, ["kradzież pizzy"]), left)
 
+    def test_headings_in_any_shape(self) -> None:
+        def script(heading: str, gap: str = "\n", guilty: str = "WINNY") -> str:
+            parts = (("SĘDZIA", "Otwieram."), ("PROKURATOR", "Prokurator nie kłamie. DOWÓD 1"), ("OBROŃCA", "Winny jest kebab.\nDOWÓD 2: treść"),
+                     (guilty, "Kara."), (guilty.replace("WINNY", "NIEWINNY"), "Wolność."))
+            return "\n".join(heading.format(name) + gap + text for name, text in parts)
+
+        for text in (
+            script("## {}"), script("{}:", " "), script("**{}:**", " "), script("## {}: ", ""), script("**{}**: ", ""),
+            script("## {} (wściekle)"), script("### 2. {}"), script("[{}]"), script("{} - ", ""),
+            script("## {}", guilty="WYROK: WINNY"), script("## {}", guilty="SĘDZIA (WINNY)"), script("{}:", " ", "WYROK WINNY"),
+            script("{}").replace("OBROŃCA", "OBRONA").replace("SĘDZIA", "sędzina"),
+        ):
+            with self.subTest(text=text):
+                trial = court.parse_trial(text, EVIDENCE, "x")
+                self.assertEqual([s.text for s in trial.segments if "Dowód" not in s.text],
+                                 ["Otwieram.", "Prokurator nie kłamie.", "Winny jest kebab."])
+                self.assertEqual([m.id for m in trial.evidence.values()], [1, 2])
+                self.assertEqual(trial.verdicts, {"winny": "Kara.", "niewinny": "Wolność."})
+
     def test_incomplete_script_and_missing_evidence(self) -> None:
         self.assertIsNone(court.parse_trial("przykro mi, nie mogę", EVIDENCE, "x"))
-        self.assertIsNone(court.parse_trial(SCRIPT.split("## NIEWINNY")[0], EVIDENCE, "x"))
+        spare = court.parse_trial("przykro mi, nie mogę", EVIDENCE, "x", spare=True)
+        self.assertEqual((len(spare.segments), len(spare.evidence), len(spare.verdicts)), (3, 1, 2))
+        # model urwal na limicie tokenow: rozprawa zostaje, wyrok jest gotowy
+        cut = court.parse_trial(SCRIPT.split("## WINNY")[0], EVIDENCE, "x")
+        self.assertTrue(all(cut.verdicts.values()))
         bare = "\n".join(line for line in SCRIPT.splitlines() if "DOW" not in line)
         self.assertEqual(list(court.parse_trial(bare, EVIDENCE, "x").evidence.values()), [EVIDENCE[0]])
 
@@ -92,8 +115,8 @@ class TestCourt(unittest.TestCase):
         rows += [row(100 + n, KLAKSON, f"Zenobi{n} Zenobi " + "gada głupoty " * 90) for n in range(40)]
         found = court.pick_evidence(rows, ZENOBI, "Zenobi", "gada", random.Random(1))
         prompt = court.COURT_PERSONA + court.court_prompt("Klakson", "Zenobi", "x" * court.CHARGE_MAX, found)
-        # po polsku token to co najmniej 2 znaki, a limit 7000 obejmuje tez odpowiedz (1300 + 400 zapasu)
-        self.assertLess(len(prompt) / 2, 5300)
+        # po polsku token to co najmniej 2 znaki, a limit 7000 obejmuje tez odpowiedz (1500 + 400 zapasu)
+        self.assertLess(len(prompt) / 2, 5100)
 
     def test_gavel(self) -> None:
         with tempfile.NamedTemporaryFile(suffix=".wav") as file:
@@ -189,14 +212,20 @@ class TestTrial(unittest.IsolatedAsyncioTestCase):
         self.assertIn("sala zajęta", self.said[-1])
         self.assertEqual(self.bot._radio_on, {GUILD})
         self.bot._radio_on.clear()
-        self.bot.llm.write_script.return_value = "nie mogę"
-        await self.bot.archive.add(EVIDENCE)
-        await self.hold()
-        self.assertIn("zgubił akta", self.said[-1])
-        self.assertEqual(self.channel.embeds, [])
         self.accused.bot = True
         await self.hold()
         self.assertIn("immunitet", self.said[-1])
+
+    async def test_trial_happens_even_when_the_model_refuses(self) -> None:
+        await self.bot.archive.add(EVIDENCE)
+        write = self.bot.llm.write_script = mock.AsyncMock(side_effect=["nie mogę", SCRIPT])
+        await self.hold()
+        self.assertEqual((write.await_count, len(self.channel.embeds[0].fields)), (2, 6))
+        for second in ("nie mogę", TimeoutError()):
+            self.channel.embeds.clear()
+            write = self.bot.llm.write_script = mock.AsyncMock(side_effect=["nie mogę", second])
+            await self.hold()
+            self.assertEqual((write.await_count, len(self.channel.embeds)), (2, 2))
 
     async def test_votes(self) -> None:
         view = VoteView(ZENOBI)

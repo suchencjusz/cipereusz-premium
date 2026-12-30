@@ -19,7 +19,7 @@ from .common import _BUSY_REPLY, _NO_MODEL, Say
 
 log = logging.getLogger(__name__)
 
-_COURT_MAX_TOKENS = 1300
+_COURT_MAX_TOKENS = 1500
 # tyle trwa glosowanie po ostatniej mowie, a bez glosu dluzej, bo trzeba doczytac
 _VOTE_SECONDS = 45
 _VOTE_SECONDS_TEXT = 120
@@ -144,12 +144,7 @@ class CourtMixin:
         message = None
         try:
             prompt = court.court_prompt(accuser.display_name, accused.display_name, charge, evidence)
-            script = await self.llm.write_script(court.COURT_PERSONA, prompt, _COURT_MAX_TOKENS)
-            trial = court.parse_trial(script, evidence, charge)
-            if trial is None:
-                log.warning("sad: model nie oddal calej rozprawy: %r", script[:500])
-                await say("prokurator zgubił akta, spróbuj jeszcze raz")
-                return
+            trial = await self._write_trial(prompt, evidence, charge)
             message = await channel.send(
                 f"{accused.mention}, wstań, sąd idzie",
                 embeds=[self._trial_embed(trial, guild.id, accuser, accused, charge)], view=view,
@@ -178,6 +173,22 @@ class CourtMixin:
         # w trakcie glosowania ktos mogl bota wyprosic
         if session is not None and self.voice_sessions.get(guild.id) is session:
             await self._court_speaks(session, [Segment("", text, None)])
+
+    async def _write_trial(self, prompt: str, evidence: list[Any], charge: str) -> court.Trial:
+        """Drugi raz pyta tylko wtedy, gdy model nie napisal mowy ktorejs strony; potem wchodza gotowe mowy."""
+        script = ""
+        for attempt in range(2):
+            try:
+                script = await self.llm.write_script(court.COURT_PERSONA, prompt, _COURT_MAX_TOKENS)
+            except _NO_MODEL:
+                if not attempt:
+                    raise
+                break
+            trial = court.parse_trial(script, evidence, charge)
+            if trial is not None:
+                return trial
+            log.warning("sad: model nie oddal calej rozprawy (proba %d): %r", attempt + 1, script[:4000])
+        return court.parse_trial(script, evidence, charge, spare=True)
 
     @staticmethod
     async def _court_speaks(session: Any, segments: list[Segment]) -> bool:

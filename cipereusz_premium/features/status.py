@@ -34,7 +34,7 @@ log = logging.getLogger(__name__)
 _HELP_GROUPS = (
     ("rozmowa i pamięć", ("pomoc", "pamiec", "tryb", "charakter", "raport", "radio", "sponsor")),
     ("słowa i osoby", ("kod", "slownik", "epidemia", "symbioza", "wzor", "cmentarz", "gramatyka")),
-    ("archiwum", ("duch", "rytm", "cisza", "detonator", "nauka", "sejsmograf", "kosmos", "sobowtor", "bylo", "wedrowki")),
+    ("archiwum", ("duch", "rytm", "cisza", "detonator", "nauka", "sejsmograf", "kosmos", "sobowtor", "bylo", "wedrowki", "szukaj")),
     ("stan bota", ("api",)),
     ("głosowy", ("sad", "glosowy", "echo", "dolacz", "wyjdz")),
     ("obrazki", ("masakra", "dziwadlo", "anomalia", "ewolucja", "jezyk")),
@@ -50,6 +50,7 @@ _HELP_ABILITIES = (
         "• zrobię mema: „zrób z tego mema”",
         "• przypomnę: „za godzinę napisz mi, że obiad”",
         "• policzę: „kto tu najwięcej pisze”, „kto przesiaduje na głosowym”",
+        "• znajdę dawną rozmowę: „kiedy kłóciliśmy się o pizzę?”",
         "• sprawdzę w internecie, na Wikipedii, pogodę, krypto i filmy",
     )),
     ("co robię sam z siebie", (
@@ -333,6 +334,7 @@ class StatusMixin:
             ("archiwum i nocne zadania", self.archive_watchdog, config.archive_enabled),
             ("sejsmograf", self.seismo_watchdog, config.archive_enabled and config.seismograph_enabled),
             ("sobowtór", self.double_watchdog, config.archive_enabled),
+            ("indeks do /szukaj", self.search_watchdog, config.archive_enabled and config.search_enabled),
             ("opisy obrazków", self.describe_images, config.memes_enabled),
             ("ewolucja obrazków", self.evolution_watchdog, config.memes_enabled),
             ("własny język", self.language_watchdog, config.memes_enabled),
@@ -372,4 +374,6 @@ class StatusMixin:
                          + (", opisuje nocny serwer" if self.llm.describes_at_home else ""))
         if self.archive.is_open:
             lines.append(f"archiwum: {(await self.archive.summary(guild.id))[0]} wiadomości")
+        if left := self._search_left.get(guild.id):
+            lines.append(f"rozmowy do przeczytania dla /szukaj: {left}")
         return lines

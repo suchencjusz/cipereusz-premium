@@ -57,6 +57,8 @@ CASES: dict[str, set[str]] = {
     "trzęsło dzisiaj?": {"sejsmograf"},
     "kiedy był dziś największy dym na czacie": {"sejsmograf", "statystyki_czatu"},
     "wywołaj ducha": {"duch"},
+    "kiedy się żarliśmy o to, gdzie jechać na wakacje": {"szukaj_rozmowy"},
+    "kto tu ostatnio żalił się na szefa": {"szukaj_rozmowy"},
     "jak raz posiedzimy na głosowym to potem siedzimy częściej?": {"echo_glosowego"},
     "kto prowadzi w tych skrzyżowanych obrazkach": {"ewolucja"},
     "pokaż jakiegoś kota": {"send_image"},

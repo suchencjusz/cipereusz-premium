@@ -241,6 +241,13 @@ class Archive:
             yield page
             at, last_id = page[-1].at, page[-1].id
 
+    async def between(self, channel_id: int, first_id: int, last_id: int) -> list[ArchivedMessage]:
+        """Wiadomosci kanalu od pierwszej do ostatniej wlacznie."""
+        rows = await self._fetchall(
+            "SELECT * FROM messages WHERE id BETWEEN ? AND ? AND channel_id = ? ORDER BY id", (first_id, last_id, channel_id)
+        )
+        return [ArchivedMessage(*row) for row in rows]
+
     async def with_links(self, guild_id: int, channels: Iterable[int]) -> list[ArchivedMessage]:
         """Wiadomosci z linkami z podanych kanalow, od najstarszej."""
         ids = list(channels)

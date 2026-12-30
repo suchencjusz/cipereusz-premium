@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import random
 import sys
 import time
@@ -24,6 +25,7 @@ from .logging_setup import setup_logging
 from .memory import MemoryStore, MessageRecord
 from .night import NightModel
 from .persona import force_mode
+from .search import Embedder, SearchIndex
 from .stt import SpeechToText, addresses_bot, tells_to_leave
 from .text import ChatTurn, worth_learning
 from .tools import create_default_tools
@@ -59,6 +61,7 @@ from .features.reposts import RepostsMixin
 from .features.rhythm import RhythmMixin
 from .features.science import ScienceMixin
 from .features.seance import SeanceMixin
+from .features.search import SearchMixin
 from .features.seismo import SeismoMixin
 from .features.slang import SlangMixin
 from .features.stats import StatsMixin
@@ -90,6 +93,7 @@ class CipekBot(
     SlangMixin,
     ProphecyMixin,
     SeanceMixin,
+    SearchMixin,
     RhythmMixin,
     ScienceMixin,
     SeismoMixin,
@@ -198,6 +202,10 @@ class CipekBot(
         self._radio_on: set[int] = set()
         self._radio_next: dict[int, float] = {}
         self.archive = Archive(config.archive_path)
+        self.search_index = SearchIndex(os.path.join(config.search_dir, "indeks.sqlite3"))
+        self.embedder = Embedder(config.search_dir)
+        # gildia -> ile fragmentow rozmow czeka jeszcze na indeks
+        self._search_left: dict[int, int] = {}
         self.voicelog = VoiceLog(config.voice_log_path)
         self._voicelog_lock = asyncio.Lock()
         self._voicelog_online = True
@@ -238,6 +246,7 @@ class CipekBot(
         self._register_slang_commands()
         self._register_prophecy_commands()
         self._register_seance_commands()
+        self._register_search_commands()
         self._register_rhythm_commands()
         self._register_science_commands()
         self._register_seismo_commands()
@@ -273,7 +282,7 @@ class CipekBot(
                 await self._start_up()
 
     @staticmethod
-    async def _open_store(store: MemoryStore | Archive | VoiceLog) -> None:
+    async def _open_store(store: MemoryStore | Archive | VoiceLog | SearchIndex) -> None:
         if store.is_open:
             return
         try:
@@ -313,6 +322,9 @@ class CipekBot(
             start(self.double_watchdog)
             if self.config.seismograph_enabled:
                 start(self.seismo_watchdog)
+            if self.config.search_enabled:
+                await self._open_store(self.search_index)
+                start(self.search_watchdog)
 
         self.add_view(WreckView(self, store=True))
         # przed synchronizacja: jej blad nie zatrzymuje bota, a ponawianie dobijaloby limity discorda
@@ -329,6 +341,7 @@ class CipekBot(
         self.voicelog_watchdog.cancel()
         self.seismo_watchdog.cancel()
         self.double_watchdog.cancel()
+        self.search_watchdog.cancel()
         self.describe_images.cancel()
         self.evolution_watchdog.cancel()
         self.language_watchdog.cancel()
@@ -344,6 +357,7 @@ class CipekBot(
 
         await self.memory.close()
         await self.archive.close()
+        await self.search_index.close()
         await self.voicelog.close()
         if self.llm.night is not None:
             await self.llm.night.client.close()

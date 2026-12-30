@@ -219,6 +219,31 @@ class ToolsMixin:
             return await self._seance_facts(context.guild_id, context.channel)
 
         @self.tools.register(
+            name="szukaj_rozmowy",
+            short="znajdź dawną rozmowę na czacie",
+            trigger=(
+                r"\b(?:kiedy|pamietasz|gadali|rozmawiali|pisali|mowili|klocili|smiali|wspominal|(?:kto|co|ktos)\b.*\b(?:pisal|mowil|chwalil|zalil))"
+                r"|\b(?:znajdz|poszukaj|odszukaj)\b.*\b(?:rozmow|wiadomosc|czat|jak)"
+            ),
+            description=(
+                "Znajduje dawną rozmowę z tego czatu po sensie, nawet gdy padły inne słowa. "
+                "Użyj przy: „kiedy kłóciliśmy się o pizzę”, „kto się chwalił nową robotą”. "
+                "Nie do liczenia ani do pytań o świat."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {"pytanie": {"type": "string", "description": "o czym byla rozmowa, pelnym zdaniem"}},
+                "required": ["pytanie"],
+                "additionalProperties": False,
+            },
+        )
+        async def szukaj_rozmowy(args: dict[str, Any]) -> str:
+            context = _tool_context.get()
+            if context is None or getattr(context.channel, "guild", None) is None:
+                return "to dziala tylko na serwerze"
+            return await self._search_facts(context, str(args.get("pytanie") or ""))
+
+        @self.tools.register(
             name="epidemia",
             short="kto zaczął używać słowa",
             trigger=(

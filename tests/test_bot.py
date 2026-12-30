@@ -141,7 +141,7 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
     async def test_leaves_voice_when_told_aloud(self) -> None:
         channel, session = FakeChannel(5), self._on_voice()
         with mock.patch.object(self.bot, "get_channel", return_value=channel):
-            await self.bot.reply_to_voice(session, ZENOBI, "Cipek, wyjdź!")
+            await self.bot.leave_when_told(session, ZENOBI, "Cipek, wyjdź!")
         session.disconnect.assert_awaited_once()
         self.assertEqual((channel.sent, self.bot.voice_sessions, self.requests),
                          (["> Zenobi: Cipek, wyjdź!\nno to nara"], {}, []))

@@ -53,6 +53,28 @@ def tells_to_leave(text: str) -> bool:
     return addresses_bot(text) and _LEAVE_RE.search(fold(text)) is not None
 
 
+# lokalny whisper przekreca te slowa: "wypierdalej", "spier dalej", "Cipek, wejdź", "Cipek, wyjść z kanału"
+_MISHEARD_LEAVE_RE = re.compile(
+    r"(?<!\bnie )\b(?:z?wy|s|z)? ?pier ?d[ae]l(?:[ae]j|ai|a|e)?\b"
+    r"|^\W*(?:c[iy]pereusz\w*|cipek|cipku|cipus\w*)\W+(?:w[ye]j(?:dz|sc|ci?)|wyc|\w?wypad?)(?:\s+(?:z\s+\w+|stad?))?\W*$"
+)
+# dluzsza wypowiedz to raczej opowiesc niz wypraszanie
+_LEAVE_MAX_WORDS = 6
+
+
+def _is_short(text: str) -> bool:
+    return len(text.split()) <= _LEAVE_MAX_WORDS
+
+
+def _sounds_like_leave(text: str) -> bool:
+    return _is_short(text) and _MISHEARD_LEAVE_RE.search(fold(text)) is not None
+
+
+def told_aloud_to_leave(text: str) -> bool:
+    """Jak tells_to_leave, ale dla rozpoznanej mowy, wiec wybacza przekrecone slowa."""
+    return tells_to_leave(text) or (addresses_bot(text) and _sounds_like_leave(text))
+
+
 def _samples(pcm: bytes) -> array:
     samples = array("h")
     samples.frombytes(pcm[: len(pcm) - len(pcm) % 2])
@@ -165,24 +187,39 @@ class SpeechToText:
             to_wav(pcm), filename="mowa.wav", language=self.language, prompt=STT_PROMPT
         )
 
-    async def hear(self, pcm: bytes) -> str:
-        """Tekst wypowiedzi, jesli ktos mowil do bota; w przeciwnym razie pusty."""
+    async def hear(self, pcm: bytes, *, only_leave: bool = False) -> str:
+        """Tekst wypowiedzi, jesli ktos mowil do bota; w przeciwnym razie pusty.
+
+        only_leave: bot jest zajety i liczy sie tylko wypraszanie, dluzsze wypowiedzi nie ida do groqa.
+        """
         if self.local is None:
             text = await self._groq(pcm)
             return text if self._for_bot(text) else ""
 
         text = await self.local.transcribe(pcm, self.language)
-        if not self._for_bot(text):
+        for_bot = self._for_bot(text)
+        if for_bot and told_aloud_to_leave(text):
+            return text
+        # "wypierdalaj cipek" lokalny model slyszy jako "wypierdala i cipe", a "wypad" jako "wepak",
+        # wiec krotkie wypowiedzi, ktore moga byc wypraszaniem, sprawdza jeszcze groq
+        unsure = self.mode == "hybrid" and (
+            only_leave and for_bot and _is_short(text)
+            or _sounds_like_leave(text) and re.search(r"\bcip", fold(text)) is not None
+        )
+        if not unsure and (only_leave or not for_bot):
             log.debug("stt: lokalnie %d znakow, nie do bota", len(text))
             return ""
         if self.mode == "local":
             return text
 
         try:
-            return await self._groq(pcm) or text
+            exact = await self._groq(pcm)
         except Exception:
             log.warning("stt: groq nie odpowiedzial, biore lokalna transkrypcje", exc_info=True)
-            return text
+            exact = ""
+        if for_bot:
+            return exact or text
+        return exact if self._for_bot(exact) else ""
 
     @staticmethod
     def _for_bot(text: str) -> bool:

@@ -37,7 +37,24 @@ _ROLES = {
     "obronca": ("😇 obrońca", _DEFENDER_VOICE),
 }
 _VERDICTS = ("winny", "niewinny")
-_EVIDENCE_RE = re.compile(r"[\W_]*dowod[\W_]*(?:nr|numer)?[\W_]*(\d+)[\W_]*")
+# modele rzadko trzymaja sie ukladu co do znaku: "**PROKURATOR:** tekst", "## WYROK: WINNY", "OBRONA (ze lzami)"
+_NAMES = (
+    ("niewinny", r"niewinn\w+|uniewinni\w+"),
+    ("winny", r"winn\w+|skazan\w+|skazuj[aą]c\w+"),
+    ("sedzia", r"s[eę]dzi\w+|s[aą]d"),
+    ("prokurator", r"prokurator\w*|oskar[zż]yciel\w*"),
+    ("obronca", r"obro[nń]\w+"),
+)
+_HEADING_RE = re.compile(
+    r"[\W\d_]*(?:(?:wyrok|werdykt|wersja|s[eę]dzia|s[aą]d)[\W_]+)*?(?:"
+    + "|".join(f"(?P<{role}>{names})" for role, names in _NAMES)
+    # "SEDZIA (WINNY)" to wyrok, a nie dopisek
+    + r")\b(?:[ \t]*(?:\d+|\((?![^)]*(?:winn|skaz|uniew))[^)]*\)))*[\W_]*?(?:$|[:–—]|\s-\s)(?P<text>.*)",
+    re.IGNORECASE,
+)
+_EVIDENCE_RE = re.compile(
+    r"[\W_]*dow[oó]d[\W_]*(?:nr|numer)?[\W_]*(\d{1,3})(?:[\W_]*$|[\]\)*_]*\s*[:(–—-].*)", re.IGNORECASE
+)
 # dwa slowa i wiecej w cudzyslowie wygladaja jak czyjs cytat
 _QUOTE_RE = re.compile(r"[„“\"«]([^„“”\"«»]*\s[^„“”\"«»]*)[”“\"»]")
 
@@ -143,18 +160,39 @@ def drop_false_quotes(text: str, real: Iterable[str]) -> str:
         text = f"{text[:start]} {text[stop:].lstrip()}".strip()
 
 
-def parse_trial(script: str, evidence: Sequence[ArchivedMessage], charge: str) -> Trial | None:
-    """None, gdy model nie oddal rozprawy: brakuje ktorejs strony albo wyroku."""
+# gdy model czegos nie napisze, rozprawa i tak sie odbywa
+_SPARE_SPEECHES = {
+    "prokurator": "Wysoki sądzie, wina jest tak oczywista, że nawet nie przygotowałem mowy. Żądam kary, i to surowej.",
+    "obronca": "Wysoki sądzie, to nagonka, a akta śmierdzą kebabem. Wnoszę o uniewinnienie i o przerwę.",
+}
+_SPARE_VERDICTS = {
+    "winny": "Sąd uznaje winę i skazuje na publiczne przeprosiny na tym kanale, z klasą i bez literówek.",
+    "niewinny": "Sąd uniewinnia, a oskarżenie wyrzuca do kosza razem z resztkami pizzy.",
+}
+
+
+def _heading(line: str) -> tuple[str, str] | None:
+    """Rola i tekst z tej samej linii; None, gdy to zwykle zdanie, chocby zaczynalo sie od "Prokurator klamie"."""
+    match = _HEADING_RE.fullmatch(line)
+    if match is None:
+        return None
+    return next(role for role, _ in _NAMES if match[role]), match["text"].strip(" \t*_")
+
+
+def parse_trial(
+    script: str, evidence: Sequence[ArchivedMessage], charge: str, *, spare: bool = False
+) -> Trial | None:
+    """None, gdy brakuje mowy prokuratora albo obroncy; ze spare brakujaca mowe zastepuje gotowa."""
     parts: list[tuple[str, str]] = []
-    for raw in script.splitlines():
+    # dowod doklejony na koncu zdania tez ma stac osobno
+    for raw in re.sub(r"[ \t]+(?=[*_\[(]*DOW[ÓO]D\b)", "\n", script).splitlines():
         line = raw.strip()
-        folded = fold(line)
-        key = re.sub(r"[^a-z]", "", folded)
-        exhibit = _EVIDENCE_RE.fullmatch(folded)
+        exhibit = _EVIDENCE_RE.fullmatch(line)
+        heading = _heading(line)
         if exhibit:
             parts.append(("dowod", exhibit[1]))
-        elif (key in _ROLES or key in _VERDICTS) and len(line) < 30:
-            parts.append((key, ""))
+        elif heading:
+            parts.append(heading)
         elif parts and re.search(r"\w", line):
             role, text = parts[-1]
             if role == "dowod":
@@ -165,7 +203,7 @@ def parse_trial(script: str, evidence: Sequence[ArchivedMessage], charge: str) -
                 parts[-1] = (role, f"{text} {line}".strip())
 
     real = [charge, *(message.content for message in evidence)]
-    verdicts: dict[str, str] = {}
+    verdicts = dict(_SPARE_VERDICTS)
     segments: list[Segment] = []
     shown: dict[int, ArchivedMessage] = {}
     used: set[int] = set()
@@ -180,7 +218,7 @@ def parse_trial(script: str, evidence: Sequence[ArchivedMessage], charge: str) -
 
     for role, text in parts:
         if role == "dowod":
-            show(int(text[:4]))
+            show(int(text))
             continue
         text = truncate_words(drop_false_quotes(text, real), _SPEECH_MAX)
         if not text:
@@ -192,8 +230,12 @@ def parse_trial(script: str, evidence: Sequence[ArchivedMessage], charge: str) -
             segments.append(Segment(title, text, voice))
 
     speakers = {segment.voice for segment in segments}
-    if not {_PROSECUTOR_VOICE, _DEFENDER_VOICE} <= speakers or len(verdicts) < len(_VERDICTS):
-        return None
+    for role, speech in _SPARE_SPEECHES.items():
+        title, voice = _ROLES[role]
+        if voice not in speakers:
+            if not spare:
+                return None
+            segments.append(Segment(title, speech, voice))
     if not shown:
         # model nie wskazal zadnego dowodu, a bez dowodow nie ma sadu
         show(1)

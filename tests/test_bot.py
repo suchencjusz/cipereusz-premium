@@ -789,7 +789,7 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         answer = make_message(2, BOT, "nazwali mnie po imieniu", channel, reactions=[star],
                               reference=SimpleNamespace(message_id=1, resolved=None))
         channel.past = [question, answer]
-        payload = SimpleNamespace(emoji="⭐", guild_id=GUILD, channel_id=5, message_id=2)
+        payload = SimpleNamespace(user_id=ZENOBI.id, member=ZENOBI, emoji="⭐", guild_id=GUILD, channel_id=5, message_id=2)
         with mock.patch.object(self.bot, "get_channel", return_value=channel):
             await self.bot.on_raw_reaction_add(payload)
             self.assertEqual(

@@ -7,7 +7,7 @@ import os
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 from zoneinfo import ZoneInfo
 
 import discord
@@ -18,6 +18,9 @@ from ..llm import NoModelError
 from ..memes import EFFECTS, FONTS
 from ..memory import LoreEntry
 from ..text import split_message
+
+if TYPE_CHECKING:
+    from .character import Talk
 
 
 def _now() -> datetime:
@@ -103,6 +106,8 @@ class Draft:
     meme: tuple[bytes, str] | None = None
     # osobna linia od kodu, nie od modelu
     note: str = ""
+    # rozmowa, do ktorej liczy sie odzew na te odpowiedz
+    talk: Talk | None = None
 
     @property
     def files(self) -> dict[str, Any]:
@@ -118,9 +123,13 @@ class Draft:
         line = " ".join(part for part in (ping, self.text, self.image_url) if part)
         return "\n".join(part for part in (line, self.note) if part)
 
-    async def send(self, send: Callable[..., Awaitable[Any]], lead: str = "", **kwargs: Any) -> None:
-        """Wysyla calosc przez send() albo reply(); tekst ponad limit discorda idzie w kilku wiadomosciach."""
+    async def send(self, send: Callable[..., Awaitable[Any]], lead: str = "", **kwargs: Any) -> Any:
+        """Wysyla calosc przez send() albo reply(); tekst ponad limit discorda idzie w kilku wiadomosciach.
+
+        Zwraca ostatnia z nich.
+        """
         first, *rest = split_message(lead + self.content) or [""]
-        await send(first, **kwargs, **self.files)
+        message = await send(first, **kwargs, **self.files)
         for chunk in rest:
-            await send(chunk, **kwargs)
+            message = await send(chunk, **kwargs)
+        return message

@@ -12,7 +12,7 @@ from typing import Any, Iterable
 
 import aiosqlite
 
-from .text import content_words, count_shared, fold, mentions_name, search_prefix
+from .text import all_words, content_words, count_shared, fold, mentions_name, same_word, search_prefix
 
 log = logging.getLogger(__name__)
 
@@ -60,6 +60,26 @@ def _clean_old_profile(text: str) -> str:
             break
         kept.insert(0, fragment)
     return " ".join(kept)
+
+
+def _same_debt(first: list[str], second: list[str]) -> bool:
+    """Te same slowa w tej samej kolejnosci: "Bartek wisi Oli" to nie "Ola wisi Bartkowi"."""
+    return len(first) == len(second) and all(
+        one == two or (not one.isdigit() and not two.isdigit() and same_word(one, two))
+        for one, two in zip(first, second)
+    )
+
+
+def _same_event(first: str, second: str) -> bool:
+    """Prawie te same slowa, te same liczby i ta sama osoba na poczatku zdania."""
+    ordered, other_ordered = all_words(first), all_words(second)
+    if sorted(filter(str.isdigit, ordered)) != sorted(filter(str.isdigit, other_ordered)):
+        return False
+    if ordered and other_ordered and not same_word(ordered[0], other_ordered[0]):
+        return False
+    words, other_words = content_words(first), content_words(second)
+    shared = min(count_shared(words, other_words), count_shared(other_words, words))
+    return shared / max(len(words), len(other_words), 1) >= 0.7
 
 
 def _utc_now() -> datetime:
@@ -427,11 +447,14 @@ class MemoryStore:
             return False
 
         ids = {user_id for user_id in user_ids if user_id}
-        words = content_words(text)
-        for other in await self._match_lore(guild_id, words, 10):
-            other_words = content_words(other.text)
-            shared = min(count_shared(words, other_words), count_shared(other_words, words))
-            if shared / max(len(words), len(other_words), 1) >= 0.7 and (not ids or not other.user_ids or ids & other.user_ids):
+        for other in await self._match_lore(guild_id, content_words(text), 10):
+            if ids and other.user_ids and not ids & other.user_ids:
+                continue
+            if "dlug" in (kind, other.kind):
+                same = _same_debt(all_words(text), all_words(other.text))
+            else:
+                same = _same_event(text, other.text)
+            if same:
                 return False
 
         tag_text = " ".join(tags)[:LORE_MAX_CHARS]

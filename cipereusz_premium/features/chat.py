@@ -227,11 +227,13 @@ class ChatMixin:
         memory_section, lore = await self._memory_section(
             guild_id, target_id, target_name, list(mentioned or ()), topic
         )
+        talk = await self._character_talk(guild_id, channel.id)
         system_prompt = "\n\n".join((
             build_persona(
                 message_text, await self.memory.get_hits(guild_id, limit=2), abilities=self._abilities(),
                 topic=" ".join((topic, *(turn.content for turn in turns[-4:]))) if message_text else "",
             ),
+            *([talk.specimen.note()] if talk is not None else []),
             memory_section,
             *await self._haunt_note(guild_id, message_text),
             *await self._slang_note(guild_id),
@@ -356,6 +358,7 @@ class ChatMixin:
             lore=lore,
             meme=context.meme,
             note=await self._reminders_note(context),
+            talk=talk,
         )
 
     async def _mark_lore_used(self, draft: Draft) -> None:
@@ -414,9 +417,10 @@ class ChatMixin:
                 return
 
         if not draft.text and not draft.image_url and draft.meme is None and not draft.note:
-            draft.text = _EMPTY_REPLY
+            draft.text, draft.talk = _EMPTY_REPLY, None
 
-        await draft.send(message.reply, mention_author=False)
+        sent = await draft.send(message.reply, mention_author=False)
+        await self._character_sent(guild_id, draft, sent)
         await self._mark_lore_used(draft)
 
         # na glos idzie dokladnie ten sam tekst co na czat
@@ -448,7 +452,8 @@ class ChatMixin:
         if not draft.text and not draft.image_url:
             return
 
-        await draft.send(message.channel.send)
+        sent = await draft.send(message.channel.send)
+        await self._character_sent(message.guild.id, draft, sent)
         await self._mark_lore_used(draft)
 
         if not draft.image_url:
@@ -474,7 +479,8 @@ class ChatMixin:
             return False
 
         draft.ping_user_id = user_id
-        await draft.send(channel.send)
+        sent = await draft.send(channel.send)
+        await self._character_sent(guild_id, draft, sent)
         await self._mark_lore_used(draft)
         return True
 

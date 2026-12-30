@@ -167,6 +167,10 @@ class MemoryStore:
             " channel_id INTEGER NOT NULL, author_id INTEGER NOT NULL, user_id INTEGER NOT NULL, text TEXT NOT NULL,"
             " due_at REAL, people INTEGER)"
         )
+        await self._connection.execute(
+            "CREATE TABLE IF NOT EXISTS character_replies (message_id INTEGER PRIMARY KEY, guild_id INTEGER NOT NULL,"
+            " specimen INTEGER NOT NULL, talk TEXT NOT NULL, answered INTEGER NOT NULL DEFAULT 0)"
+        )
         await self._connection.commit()
 
     async def close(self) -> None:
@@ -646,6 +650,34 @@ class MemoryStore:
     async def delete_reminder(self, reminder_id: int) -> None:
         async with self._lock:
             await self._db.execute("DELETE FROM reminders WHERE id = ?", (reminder_id,))
+            await self._db.commit()
+
+    # --- ewolucja charakteru -------------------------------------------------
+
+    async def add_character_reply(self, message_id: int, guild_id: int, specimen: int, talk: str) -> None:
+        async with self._lock:
+            await self._db.execute(
+                "INSERT OR IGNORE INTO character_replies (message_id, guild_id, specimen, talk) VALUES (?, ?, ?, ?)",
+                (message_id, guild_id, specimen, talk),
+            )
+            await self._db.commit()
+
+    async def mark_character_answered(self, message_id: int) -> None:
+        async with self._lock:
+            await self._db.execute("UPDATE character_replies SET answered = 1 WHERE message_id = ?", (message_id,))
+            await self._db.commit()
+
+    async def character_talks(self, guild_id: int) -> list[tuple[int, int, int]]:
+        """Dla kazdej rozmowy: numer wersji, ile napisala wiadomosci i na ile byl odzew."""
+        rows = await self._fetchall(
+            "SELECT specimen, COUNT(*), SUM(answered) FROM character_replies WHERE guild_id = ? GROUP BY talk, specimen",
+            (guild_id,),
+        )
+        return [(int(row[0]), int(row[1]), int(row[2])) for row in rows]
+
+    async def clear_character_replies(self, guild_id: int) -> None:
+        async with self._lock:
+            await self._db.execute("DELETE FROM character_replies WHERE guild_id = ?", (guild_id,))
             await self._db.commit()
 
     # --- pomysly na moduly ---------------------------------------------------

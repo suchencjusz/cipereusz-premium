@@ -35,6 +35,7 @@ from .features.analysis import AnalysisMixin
 from .features.anomaly import AnomalyMixin
 from .features.archive import ArchiveMixin
 from .features.chain import ChainMixin
+from .features.character import CharacterMixin, Talk
 from .features.chat import ChatMixin
 from .features.cosmos import CosmosMixin
 from .features.court import CourtMixin
@@ -73,6 +74,7 @@ _START_RETRY_SECONDS = 60
 
 class CipekBot(
     ChatMixin,
+    CharacterMixin,
     MemoryMixin,
     VoiceMixin,
     VoiceLogMixin,
@@ -177,6 +179,9 @@ class CipekBot(
         self._ideas_lock = asyncio.Lock()
         self._double_lock = asyncio.Lock()
         self._evolution_lock = asyncio.Lock()
+        self._character_lock = asyncio.Lock()
+        # trwajaca rozmowa na kanale i wersja charakteru, ktora ja prowadzi
+        self._talks: dict[int, Talk] = {}
         # jeden obrazek naraz, zeby seria komend nie zajela calego procesora
         self._wreck_lock = asyncio.Lock()
         self._wreck_next: dict[int, float] = {}
@@ -237,6 +242,7 @@ class CipekBot(
         self._register_memes_commands()
         self._register_anomaly_commands()
         self._register_evolution_commands()
+        self._register_character_commands()
         self._register_wreck_commands()
         self._register_report_commands()
         self._register_reposts_commands()
@@ -364,6 +370,7 @@ class CipekBot(
             guild_id = message.guild.id
             self.last_activity[guild_id] = _now()
             self._last_channel[guild_id] = message.channel.id
+            await self._character_heard(message)
             uid = sys.intern(str(message.author.id))
             self.recent_participants[guild_id].append((uid, message.author.display_name))
             normalized_content = self._normalize_message_content(message)
@@ -467,6 +474,7 @@ class CipekBot(
         log.exception("blad w komendzie slash %s", getattr(ctx.command, "name", "?"), exc_info=error)
 
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
+        await self._character_reaction(payload)
         await self._update_hit(payload)
 
     async def on_raw_reaction_remove(self, payload: discord.RawReactionActionEvent) -> None:

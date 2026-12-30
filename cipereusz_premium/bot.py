@@ -14,7 +14,7 @@ import discord
 from discord.ext import bridge, commands, tasks
 from dotenv import load_dotenv
 
-from . import anomaly, seismo, words
+from . import anomaly, life, seismo, words
 from .archive import Archive
 from .config import BotConfig, load_config
 from .gallery import Gallery
@@ -44,6 +44,7 @@ from .features.evolution import EvolutionMixin
 from .features.ideas import IdeasMixin
 from .features.images import ImagesMixin
 from .features.journeys import JourneysMixin
+from .features.life import LifeMixin
 from .features.memes import MemesMixin
 from .features.memory import MemoryMixin
 from .features.pings import PingsMixin
@@ -96,6 +97,7 @@ class CipekBot(
     MemesMixin,
     AnomalyMixin,
     EvolutionMixin,
+    LifeMixin,
     PingsMixin,
     RemindersMixin,
     ReportMixin,
@@ -175,6 +177,9 @@ class CipekBot(
         self._ideas_lock = asyncio.Lock()
         self._double_lock = asyncio.Lock()
         self._evolution_lock = asyncio.Lock()
+        # swiaty z wlaczonym zyciem w kanalach, wczytane z bazy: gildia -> swiat
+        self._worlds: dict[int, life.World] = {}
+        self._life_lock = asyncio.Lock()
         # jeden obrazek naraz, zeby seria komend nie zajela calego procesora
         self._wreck_lock = asyncio.Lock()
         self._wreck_next: dict[int, float] = {}
@@ -233,6 +238,7 @@ class CipekBot(
         self._register_memes_commands()
         self._register_anomaly_commands()
         self._register_evolution_commands()
+        self._register_life_commands()
         self._register_wreck_commands()
         self._register_report_commands()
         self._register_reposts_commands()
@@ -278,6 +284,7 @@ class CipekBot(
         start(self.idle_watchdog)
         start(self.random_ping_watchdog)
         start(self.reminders_watchdog)
+        start(self.life_watchdog)
         if self.config.voice_enabled and self.config.haunt_enabled:
             start(self.haunt_watchdog)
         if self.config.ideas_enabled:
@@ -301,6 +308,7 @@ class CipekBot(
         self.idle_watchdog.cancel()
         self.random_ping_watchdog.cancel()
         self.reminders_watchdog.cancel()
+        self.life_watchdog.cancel()
         self.haunt_watchdog.cancel()
         self.ideas_watchdog.cancel()
         self.archive_watchdog.cancel()
@@ -380,6 +388,7 @@ class CipekBot(
             self.recent_messages[guild_id].append(record)
             await self._archive_live(message)
             await self._check_repost(message)
+            self._feed_life(message)
             queued = worth_learning(record.content)
             if queued and self.memory.is_open:
                 try:

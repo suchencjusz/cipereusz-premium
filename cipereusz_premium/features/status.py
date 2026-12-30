@@ -38,7 +38,7 @@ _HELP_GROUPS = (
     ("głosowy", ("glosowy", "echo", "dolacz", "wyjdz")),
     ("obrazki", ("masakra", "dziwadlo", "anomalia", "ewolucja")),
     ("admin", (
-        "pobierz", "analiza", "sql", "noc", "zapomnij", "uczsie", "zbierzobrazki", "nawiedz", "pomysly", "wymysl", "teczka", "dbtest", "eksport",
+        "pobierz", "analiza", "sql", "noc", "zapomnij", "uczsie", "zbierzobrazki", "nawiedz", "pomysly", "wymysl", "teczka", "dbtest", "eksport", "zycie",
     )),
 )
 _HELP_ABOUT = (
@@ -57,6 +57,7 @@ _HELP_ABILITIES = (
     ("co robię sam z siebie", (
         "• czasem się wtrącam, zaczepiam i wrzucam memy, zwłaszcza gdy jest cicho",
         "• zapisuję wiadomości, obrazki i to, kto kiedy siedzi na głosowym (bez nagrywania); z tego są komendy niżej",
+        "• jak admin ustawi kanał, hoduję tam organizmy, które jedzą wasze wiadomości",
         "• uczę się, kto jest kim: /pamiec pokazuje, co wiem o tobie, a skasować to może admin",
     )),
 )
@@ -339,6 +340,7 @@ class StatusMixin:
             ("archiwum i nocne zadania", self.archive_watchdog, config.archive_enabled),
             ("sejsmograf", self.seismo_watchdog, config.archive_enabled and config.seismograph_enabled),
             ("sobowtór", self.double_watchdog, config.archive_enabled),
+            ("życie w kanałach", self.life_watchdog, True),
             ("opisy obrazków", self.describe_images, config.memes_enabled),
             ("ewolucja obrazków", self.evolution_watchdog, config.memes_enabled),
         ]

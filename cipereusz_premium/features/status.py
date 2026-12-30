@@ -200,19 +200,20 @@ class StatusMixin:
                 await ctx.respond("eksport sie nie udal, sprawdz logi", ephemeral=True)
                 return
 
-            try:
-                size = os.path.getsize(zip_path)
-                # limit podaje discord przy kazdej komendzie, 10MB to najnizszy, jaki bywal
-                if size > (ctx.attachment_size_limit or 10 * 1024 * 1024):
-                    await ctx.respond(
-                        f"eksport gotowy ({size / 1024 / 1024:.1f}MB) ale to za duzo zeby "
-                        f"wyslac przez discorda - zabierz go recznie z kontenera: {zip_path}",
-                        ephemeral=True,
-                    )
-                    return
-
+            size = os.path.getsize(zip_path)
+            # limit podaje discord przy kazdej komendzie, 10MB to najnizszy, jaki bywal
+            if size > (ctx.attachment_size_limit or 10 * 1024 * 1024):
+                # plik zostaje, bo inaczej nie byloby czego zabrac
                 await ctx.respond(
-                    "twoj eksport (baza danych + logi + statystyki api + pomysly)",
+                    f"eksport gotowy ({size / 1024 / 1024:.1f}MB) ale to za duzo zeby "
+                    f"wyslac przez discorda - zabierz go recznie z kontenera: {zip_path}",
+                    ephemeral=True,
+                )
+                return
+
+            try:
+                await ctx.respond(
+                    "twoj eksport (baza danych + logi + statystyki api + pomysly), otworz go 7-zipem",
                     file=discord.File(zip_path, filename=os.path.basename(zip_path)),
                     ephemeral=True,
                 )
@@ -269,7 +270,7 @@ class StatusMixin:
             zip_path = os.path.join(tempfile.gettempdir(), f"cipereusz-eksport-{int(time.time())}.zip")
 
             def pack() -> None:
-                # bzip2 pakuje tekst duzo ciasniej niz zwykly zip, a lzma daje tyle samo i trwa 8 razy dluzej
+                # bzip2 pakuje tekst duzo ciasniej niz zwykly zip, ale windows sam go nie otworzy, trzeba 7-zipa
                 with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_BZIP2, compresslevel=9) as zf:
                     zf.write(db_export_path, arcname="database.sqlite3")
                     log_path = Path(self.config.log_file)

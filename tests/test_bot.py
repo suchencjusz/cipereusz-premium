@@ -1096,18 +1096,26 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_export_respects_upload_limit_from_discord(self) -> None:
-        admin = SimpleNamespace(id=self.bot.config.admin_user_id)
         for limit, sent in ((1, False), (20 * 1024 * 1024, True)):
-            with self.subTest(limit=limit):
+            with self.subTest(limit=limit), tempfile.TemporaryDirectory() as folder, \
+                    mock.patch.object(tempfile, "tempdir", folder):
                 ctx = SimpleNamespace(
-                    author=admin, is_app=True, attachment_size_limit=limit,
+                    author=SimpleNamespace(id=self.bot.config.admin_user_id), is_app=True, attachment_size_limit=limit,
                     defer=mock.AsyncMock(), respond=mock.AsyncMock(),
                 )
                 await self.bot.get_command("admin eksport").callback(ctx)
                 ctx.respond.assert_awaited_once()
-                self.assertEqual("file" in ctx.respond.call_args.kwargs, sent)
+                text = ctx.respond.call_args.args[0]
+                left = os.listdir(folder)
                 if sent:
                     ctx.respond.call_args.kwargs["file"].close()
+                    self.assertIn("7-zip", text)
+                    self.assertEqual(left, [])
+                else:
+                    # niewyslany plik musi zostac, bo wiadomosc kaze go zabrac z kontenera
+                    self.assertNotIn("file", ctx.respond.call_args.kwargs)
+                    self.assertEqual(len(left), 1)
+                    self.assertIn(os.path.join(folder, left[0]), text)
 
     async def test_ideas_in_background_need_own_server(self) -> None:
         invent = mock.AsyncMock()

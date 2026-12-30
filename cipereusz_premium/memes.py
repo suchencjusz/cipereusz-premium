@@ -161,17 +161,18 @@ def _fry(picture: Image.Image, color: float, contrast: float, sharpness: float, 
     return _jpeg(ImageEnhance.Sharpness(picture).enhance(sharpness), quality)
 
 
-def _glitch(picture: Image.Image) -> Image.Image:
+def _glitch(picture: Image.Image, rng: random.Random | None = None) -> Image.Image:
+    rng = rng or random.Random()
     width, height = picture.size
     shift = max(2, width // 40)
     picture = ImageEnhance.Contrast(ImageEnhance.Color(picture).enhance(2.2)).enhance(1.5)
     red, green, blue = picture.split()
     picture = Image.merge("RGB", (ImageChops.offset(red, shift, 0), green, ImageChops.offset(blue, -shift, 0)))
     for _ in range(9):
-        top = random.randrange(height)
-        bottom = min(height, top + random.randint(1, max(1, height // 12)))
+        top = rng.randrange(height)
+        bottom = min(height, top + rng.randint(1, max(1, height // 12)))
         band = picture.crop((0, top, width, bottom))
-        picture.paste(ImageChops.offset(band, random.randint(-width // 6, width // 6), 0), (0, top))
+        picture.paste(ImageChops.offset(band, rng.randint(-width // 6, width // 6), 0), (0, top))
     return picture
 
 

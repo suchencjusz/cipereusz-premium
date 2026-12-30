@@ -4,7 +4,6 @@ import io
 import json
 import os
 import re
-import shutil
 import tempfile
 import time
 import unittest
@@ -1081,7 +1080,7 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(os.remove, zip_path)
         with zipfile.ZipFile(zip_path) as archive:
             self.assertIsNone(archive.testzip())
-            self.assertEqual({entry.compress_type for entry in archive.infolist()}, {zipfile.ZIP_DEFLATED})
+            self.assertEqual({entry.compress_type for entry in archive.infolist()}, {zipfile.ZIP_BZIP2})
             raw = archive.read("pomysly.json").decode("utf-8")
             with tempfile.TemporaryDirectory() as folder:
                 restored = MemoryStore(archive.extract("database.sqlite3", folder))
@@ -1096,38 +1095,27 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
             [(str(GUILD), "Trąbka", "", True), (str(GUILD), "Ruletka", "losuje", False)],
         )
 
-    async def test_export_packs_tighter_only_when_zip_is_too_big(self) -> None:
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        build = self.bot._build_export_zip
-
-        async def fake_build(method: int = zipfile.ZIP_DEFLATED) -> str:
-            # osobna nazwa, bo w tej samej sekundzie drugi plik nadpisalby pierwszy
-            path = shutil.move(await build(method), Path(folder.name) / f"{method}.zip")
-            os.truncate(path, 200 if method == zipfile.ZIP_DEFLATED else 100)
-            built.append((method, str(path)))
-            return str(path)
-
-        deflate, bzip2 = zipfile.ZIP_DEFLATED, zipfile.ZIP_BZIP2
-        for limit, methods, sent in ((200, [deflate], True), (150, [deflate, bzip2], True), (50, [deflate, bzip2], False)):
-            with self.subTest(limit=limit), mock.patch.object(self.bot, "_build_export_zip", fake_build):
-                built: list[tuple[int, str]] = []
+    async def test_export_respects_upload_limit_from_discord(self) -> None:
+        for limit, sent in ((1, False), (20 * 1024 * 1024, True)):
+            with self.subTest(limit=limit), tempfile.TemporaryDirectory() as folder, \
+                    mock.patch.object(tempfile, "tempdir", folder):
                 ctx = SimpleNamespace(
                     author=SimpleNamespace(id=self.bot.config.admin_user_id), is_app=True, attachment_size_limit=limit,
                     defer=mock.AsyncMock(), respond=mock.AsyncMock(),
                 )
                 await self.bot.get_command("admin eksport").callback(ctx)
                 ctx.respond.assert_awaited_once()
-                self.assertEqual([method for method, _ in built], methods)
-                self.assertEqual("file" in ctx.respond.call_args.kwargs, sent)
-                # niewyslany plik musi zostac, bo wiadomosc kaze go zabrac z kontenera
-                path = built[-1][1]
-                self.assertEqual(os.listdir(folder.name), [] if sent else [os.path.basename(path)])
+                text = ctx.respond.call_args.args[0]
+                left = os.listdir(folder)
                 if sent:
                     ctx.respond.call_args.kwargs["file"].close()
+                    self.assertIn("7-zip", text)
+                    self.assertEqual(left, [])
                 else:
-                    self.assertIn(path, ctx.respond.call_args.args[0])
-                    os.remove(path)
+                    # niewyslany plik musi zostac, bo wiadomosc kaze go zabrac z kontenera
+                    self.assertNotIn("file", ctx.respond.call_args.kwargs)
+                    self.assertEqual(len(left), 1)
+                    self.assertIn(os.path.join(folder, left[0]), text)
 
     async def test_ideas_in_background_need_own_server(self) -> None:
         invent = mock.AsyncMock()

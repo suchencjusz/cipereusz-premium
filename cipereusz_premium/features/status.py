@@ -193,22 +193,16 @@ class StatusMixin:
 
             await ctx.defer(ephemeral=True)
 
-            # limit podaje discord przy kazdej komendzie, 10MB to najnizszy, jaki bywal
-            limit = ctx.attachment_size_limit or 10 * 1024 * 1024
-            text = "twoj eksport (baza danych + logi + statystyki api + pomysly)"
             try:
                 zip_path = await self._build_export_zip()
-                if os.path.getsize(zip_path) > limit:
-                    os.remove(zip_path)
-                    zip_path = await self._build_export_zip(zipfile.ZIP_BZIP2)
-                    text += "\nzwykly zip byl za duzy, wiec ten otworzysz 7-zipem albo unzipem, sam windows moze go nie otworzyc"
             except Exception:
                 log.exception("eksport danych nieudany")
                 await ctx.respond("eksport sie nie udal, sprawdz logi", ephemeral=True)
                 return
 
             size = os.path.getsize(zip_path)
-            if size > limit:
+            # limit podaje discord przy kazdej komendzie, 10MB to najnizszy, jaki bywal
+            if size > (ctx.attachment_size_limit or 10 * 1024 * 1024):
                 # plik zostaje, bo inaczej nie byloby czego zabrac
                 await ctx.respond(
                     f"eksport gotowy ({size / 1024 / 1024:.1f}MB) ale to za duzo zeby "
@@ -219,7 +213,7 @@ class StatusMixin:
 
             try:
                 await ctx.respond(
-                    text,
+                    "twoj eksport (baza danych + logi + statystyki api + pomysly), otworz go 7-zipem",
                     file=discord.File(zip_path, filename=os.path.basename(zip_path)),
                     ephemeral=True,
                 )
@@ -243,7 +237,7 @@ class StatusMixin:
         )
         return embed
 
-    async def _build_export_zip(self, compression: int = zipfile.ZIP_DEFLATED) -> str:
+    async def _build_export_zip(self) -> str:
         """Pakuje do jednego zip-a: bezpieczna kopie bazy danych, wszystkie
         pliki logow (glowny + rotowane), krotki info.json ze statystykami
         oraz pomysly.json z pomyslami na moduly.
@@ -276,8 +270,8 @@ class StatusMixin:
             zip_path = os.path.join(tempfile.gettempdir(), f"cipereusz-eksport-{int(time.time())}.zip")
 
             def pack() -> None:
-                # zwykly zip otwiera sie wszedzie; bzip2 jest ciasniejszy, ale windows moze go sam nie rozpakowac
-                with zipfile.ZipFile(zip_path, "w", compression, compresslevel=9) as zf:
+                # bzip2 pakuje tekst duzo ciasniej niz zwykly zip, ale windows sam go nie otworzy, trzeba 7-zipa
+                with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_BZIP2, compresslevel=9) as zf:
                     zf.write(db_export_path, arcname="database.sqlite3")
                     log_path = Path(self.config.log_file)
                     if log_path.parent.exists():

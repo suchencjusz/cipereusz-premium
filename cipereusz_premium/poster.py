@@ -995,7 +995,7 @@ def _warning_tape(board: Board) -> None:
 def _cut_letters(board: Board, lines: list[str], center_y: float) -> None:
     """Kazda litera z innej gazety."""
     dice = board.dice("letters")
-    fonts = ("szeryfowy", "gruby", "wąski", "komiks", "maszyna", "retro", "gotyk", "kursywa", "teatr")
+    fonts = ("szeryfowy", "kursywa", "gruby", "wąski", "maszyna", "teatr")
     papers = (("#f4f0e6", "black"), ("black", "white"), ("#ffd400", "black"), ("#d8001a", "white"), ("#9fd8ff", "#10106a"), ("white", "#d8001a"))
     size = min(1420 / max(map(len, lines)), 720 / len(lines), 300)
     layer = Image.new("RGBA", (W, round(size * 1.1 * len(lines) + size)))
@@ -1029,7 +1029,7 @@ def _disco(board: Board) -> None:
     if recipe.decorations:
         board.put("", _disco_ball(dice.randint(330, 460), dice), ball, 215)
         _stars(board)
-    if title := board.title(("kosmos", "neon", "gruby", "retro"), 1420, 430, gap=1.1):
+    if title := board.title(("neon", "teatr", "zaproszenie"), 1420, 430, gap=1.1):
         place = 800, title_y, dice.choice((0, 0, -7, 7))
         glow = title.mask(0.05).filter(ImageFilter.GaussianBlur(title.size * 0.09))
         board.put("title", _colored(glow, dice.choice(((255, 0, 190), (0, 140, 255), (140, 255, 0)))), *place)
@@ -1041,11 +1041,11 @@ def _disco(board: Board) -> None:
         board.put("title", _colored(title.mask(), recipe.title_color) if recipe.title_color else _gradient(title.mask(), chrome), *place)
     if recipe.text:
         panel = Image.new("RGBA", (1360, 390), (10, 0, 40, 190))
-        _write(panel, recipe.text, board.text_font("kosmos", "komiks"), (40, 25, 1320, 365), 62, board.color("text", "#7dfcff", "#ff9cf0", "#c8ff3c"), first=None if recipe.text_color else "#fff200", gap=1.3)
+        _write(panel, recipe.text, board.text_font("terminal", "szeryfowy", "kursywa"), (40, 25, 1320, 365), 62, board.color("text", "#7dfcff", "#ff9cf0", "#c8ff3c"), first=None if recipe.text_color else "#fff200", gap=1.3)
         board.put("text", panel, 800, 1840, dice.uniform(-2, 2))
     if recipe.extra:
         mask = Image.new("L", (1560, 190))
-        _write(mask, recipe.extra.replace("\n", "  "), "komiks", (30, 20, 1530, 170), 130, 255, gap=1.1)
+        _write(mask, recipe.extra.replace("\n", "  "), board.dice("extra font").choice(("teatr", "zaproszenie", "kursywa")), (30, 20, 1530, 170), 130, 255, gap=1.1)
         board.put("extra", _colored(mask.filter(ImageFilter.MaxFilter(15)), "#ff0090"), 800, 2140)
         board.put("extra", _colored(mask, "white"), 800, 2140)
 
@@ -1115,7 +1115,7 @@ def _fair(board: Board) -> None:
         roses = board.dice("roses")
         for _ in range(roses.randint(6, 12)):
             board.put("", _rose(roses.randint(190, 330), roses), roses.choice((110, 250, 1350, 1490)), roses.choice((120, 1600, 1750, 1900)) + roses.randint(-40, 40), roses.uniform(0, 360))
-    if title := board.title(("gotyk", "kaligrafia", "zawijasy"), 1300, 420, gap=1.0):
+    if title := board.title(("gotyk", "kursywa", "teatr"), 1300, 420, gap=1.0):
         board.put("title", _colored(title.mask(0.06), (80, 0, 15)), 800 + title.size * 0.02, 290 + title.size * 0.02)
         board.put("title", _colored(title.mask(), recipe.title_color) if recipe.title_color else _gradient(title.mask(), gold), 800, 290)
 

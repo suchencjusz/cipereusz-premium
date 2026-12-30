@@ -95,6 +95,7 @@ class BotConfig:
     rhythm_enabled: bool
     seismograph_enabled: bool
     reposts_enabled: bool
+    gif_duels_enabled: bool
     search_enabled: bool
     search_dir: str
     prophecy_days: float
@@ -232,6 +233,7 @@ def load_config() -> BotConfig:
         rhythm_enabled=_env_bool("RHYTHM_ENABLED", True),
         seismograph_enabled=_env_bool("SEISMOGRAPH_ENABLED", True),
         reposts_enabled=_env_bool("REPOSTS_ENABLED", True),
+        gif_duels_enabled=_env_bool("GIF_DUELS_ENABLED", True),
         search_enabled=_env_bool("SEARCH_ENABLED", True),
         # model i indeks; wszystko tam da sie odtworzyc, wiec kopia zapasowa moze ten katalog pominac
         search_dir=os.path.join(os.path.dirname(database_path) or ".", "szukanie"),

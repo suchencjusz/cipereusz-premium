@@ -46,6 +46,7 @@ from .features.double import DoubleMixin
 from .features.echo import EchoMixin
 from .features.epidemic import EpidemicMixin
 from .features.evolution import EvolutionMixin
+from .features.gifs import GifsMixin
 from .features.ideas import IdeasMixin
 from .features.images import ImagesMixin
 from .features.journeys import JourneysMixin
@@ -112,6 +113,7 @@ class CipekBot(
     MemesMixin,
     AnomalyMixin,
     EvolutionMixin,
+    GifsMixin,
     LifeMixin,
     ParallelMixin,
     PingsMixin,
@@ -278,6 +280,7 @@ class CipekBot(
         self._register_wreck_commands()
         self._register_report_commands()
         self._register_reposts_commands()
+        self._register_gifs_commands()
 
     async def setup_hook(self) -> None:
         # UWAGA: py-cord (w odroznieniu od discord.py 2.0+) najwyrazniej NIE
@@ -322,6 +325,8 @@ class CipekBot(
         start(self.random_ping_watchdog)
         start(self.reminders_watchdog)
         start(self.life_watchdog)
+        if self.config.gif_duels_enabled:
+            start(self.gif_watchdog)
         if self.config.voice_enabled and self.config.haunt_enabled:
             start(self.haunt_watchdog)
         if self.config.ideas_enabled:
@@ -349,6 +354,7 @@ class CipekBot(
         self.random_ping_watchdog.cancel()
         self.reminders_watchdog.cancel()
         self.life_watchdog.cancel()
+        self.gif_watchdog.cancel()
         self.haunt_watchdog.cancel()
         self.ideas_watchdog.cancel()
         self.archive_watchdog.cancel()
@@ -432,6 +438,7 @@ class CipekBot(
             self.recent_messages[guild_id].append(record)
             await self._archive_live(message)
             await self._check_repost(message)
+            await self._note_gif(message)
             self._feed_life(message)
             queued = worth_learning(record.content)
             if queued and self.memory.is_open:
@@ -517,9 +524,11 @@ class CipekBot(
 
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
         await self._character_reaction(payload)
+        await self._gif_reaction(payload, True)
         await self._update_hit(payload)
 
     async def on_raw_reaction_remove(self, payload: discord.RawReactionActionEvent) -> None:
+        await self._gif_reaction(payload, False)
         await self._update_hit(payload)
 
 

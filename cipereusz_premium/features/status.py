@@ -37,7 +37,7 @@ _HELP_GROUPS = (
     ("archiwum", ("duch", "rytm", "cisza", "detonator", "nauka", "sejsmograf", "kosmos", "sobowtor", "bylo", "wedrowki", "szukaj", "rownolegly")),
     ("stan bota", ("api",)),
     ("głosowy", ("sad", "glosowy", "echo", "dolacz", "wyjdz")),
-    ("obrazki", ("masakra", "dziwadlo", "anomalia", "ewolucja", "jezyk")),
+    ("obrazki", ("masakra", "dziwadlo", "anomalia", "ewolucja", "jezyk", "gify")),
 )
 _HELP_ABOUT = (
     "cipereusz premium, dla znajomych cipek: bot, który siedzi na serwerze jak jeszcze jeden kumpel, "
@@ -55,6 +55,7 @@ _HELP_ABILITIES = (
     )),
     ("co robię sam z siebie", (
         "• czasem się wtrącam, zaczepiam i wrzucam memy, zwłaszcza gdy jest cicho",
+        "• sędziuję pojedynki na gify: wystarczy, że dwie osoby wrzucą po dwa pod rząd",
         "• zapisuję wiadomości, obrazki i to, kto kiedy siedzi na głosowym (bez nagrywania); z tego są komendy niżej",
         "• jak admin ustawi kanał, hoduję tam organizmy, które jedzą wasze wiadomości",
         "• uczę się, kto jest kim: /pamiec pokazuje, co wiem o tobie, a skasować to może admin",
@@ -337,6 +338,7 @@ class StatusMixin:
             ("sobowtór", self.double_watchdog, config.archive_enabled),
             ("indeks do /szukaj", self.search_watchdog, config.archive_enabled and config.search_enabled),
             ("życie w kanałach", self.life_watchdog, True),
+            ("pojedynki na gify", self.gif_watchdog, config.gif_duels_enabled),
             ("opisy obrazków", self.describe_images, config.memes_enabled),
             ("ewolucja obrazków", self.evolution_watchdog, config.memes_enabled),
             ("własny język", self.language_watchdog, config.memes_enabled),

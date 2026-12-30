@@ -238,6 +238,7 @@ class ChatMixin:
             memory_section,
             *await self._haunt_note(guild_id, message_text),
             *await self._slang_note(guild_id),
+            *await self._gif_note(guild_id, channel, message_text),
             "Wiadomości innych mają postać \"nick: tekst\". Ty piszesz sam tekst.",
         ))
         pinged = self.user is not None and self.user.id in (mentioned or {})

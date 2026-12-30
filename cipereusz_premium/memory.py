@@ -12,6 +12,7 @@ from typing import Any, Iterable
 
 import aiosqlite
 
+from .gifs import Gif
 from .text import all_words, content_words, count_shared, fold, mentions_name, same_word, search_prefix
 
 log = logging.getLogger(__name__)
@@ -171,6 +172,19 @@ class MemoryStore:
             "CREATE TABLE IF NOT EXISTS character_replies (message_id INTEGER PRIMARY KEY, guild_id INTEGER NOT NULL,"
             " specimen INTEGER NOT NULL, talk TEXT NOT NULL, answered INTEGER NOT NULL DEFAULT 0)"
         )
+        for statement in (
+            "CREATE TABLE IF NOT EXISTS gifs (message_id INTEGER PRIMARY KEY, guild_id INTEGER NOT NULL,"
+            " channel_id INTEGER NOT NULL, user_id INTEGER NOT NULL, name TEXT NOT NULL, at REAL NOT NULL,"
+            " about TEXT NOT NULL, settled INTEGER NOT NULL DEFAULT 0)",
+            "CREATE INDEX IF NOT EXISTS gifs_guild ON gifs (guild_id, at)",
+            "CREATE TABLE IF NOT EXISTS gif_reactions (message_id INTEGER NOT NULL, user_id INTEGER NOT NULL,"
+            " emoji TEXT NOT NULL, PRIMARY KEY (message_id, user_id, emoji)) WITHOUT ROWID",
+            # duel_id to pierwszy gif serii, a wiersz to jedna osoba
+            "CREATE TABLE IF NOT EXISTS gif_duels (duel_id INTEGER NOT NULL, guild_id INTEGER NOT NULL,"
+            " channel_id INTEGER NOT NULL, at REAL NOT NULL, user_id INTEGER NOT NULL, won INTEGER NOT NULL,"
+            " PRIMARY KEY (duel_id, user_id)) WITHOUT ROWID",
+        ):
+            await self._connection.execute(statement)
         await self._connection.commit()
 
     async def close(self) -> None:
@@ -680,6 +694,77 @@ class MemoryStore:
             await self._db.execute("DELETE FROM character_replies WHERE guild_id = ?", (guild_id,))
             await self._db.commit()
 
+    # --- pojedynki na gify ---------------------------------------------------
+
+    async def add_gif(self, guild_id: int, gif: Gif) -> None:
+        async with self._lock:
+            await self._db.execute(
+                "INSERT OR IGNORE INTO gifs (message_id, guild_id, channel_id, user_id, name, at, about)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (gif.message_id, guild_id, gif.channel_id, gif.user_id, gif.name, gif.at, gif.about),
+            )
+            await self._db.commit()
+
+    async def gif_reaction(self, message_id: int, user_id: int, emoji: str, added: bool) -> None:
+        """Reakcje pod zwyklymi wiadomosciami i wlasne reakcje autora sa pomijane."""
+        async with self._lock:
+            if added:
+                await self._db.execute(
+                    "INSERT OR IGNORE INTO gif_reactions (message_id, user_id, emoji)"
+                    " SELECT message_id, ?, ? FROM gifs WHERE message_id = ? AND user_id != ?",
+                    (user_id, emoji, message_id, user_id),
+                )
+            else:
+                await self._db.execute(
+                    "DELETE FROM gif_reactions WHERE message_id = ? AND user_id = ? AND emoji = ?",
+                    (message_id, user_id, emoji),
+                )
+            await self._db.commit()
+
+    async def gifs(self, guild_id: int, since: float, *, unsettled: bool = False) -> list[Gif]:
+        rows = await self._fetchall(
+            "SELECT g.*, (SELECT group_concat(DISTINCT r.user_id) FROM gif_reactions r WHERE r.message_id = g.message_id) AS fans"
+            " FROM gifs g WHERE g.guild_id = ? AND g.at >= ? AND g.settled <= ? ORDER BY g.at",
+            (guild_id, since, 0 if unsettled else 1),
+        )
+        return [
+            Gif(row["message_id"], row["channel_id"], row["user_id"], row["name"], row["at"], row["about"],
+                {int(user) for user in (row["fans"] or "").split(",") if user})
+            for row in rows
+        ]
+
+    async def settle_gifs(self, message_ids: Iterable[int]) -> None:
+        async with self._lock:
+            await self._db.executemany("UPDATE gifs SET settled = 1 WHERE message_id = ?", [(key,) for key in message_ids])
+            await self._db.commit()
+
+    async def delete_gif(self, message_id: int) -> None:
+        async with self._lock:
+            for table in ("gifs", "gif_reactions"):
+                await self._db.execute(f"DELETE FROM {table} WHERE message_id = ?", (message_id,))
+            await self._db.commit()
+
+    async def add_gif_duel(
+        self, guild_id: int, channel_id: int, duel_id: int, at: float, people: Iterable[tuple[int, bool]]
+    ) -> None:
+        async with self._lock:
+            await self._db.executemany(
+                "INSERT OR IGNORE INTO gif_duels (duel_id, guild_id, channel_id, at, user_id, won) VALUES (?, ?, ?, ?, ?, ?)",
+                [(duel_id, guild_id, channel_id, at, user_id, int(won)) for user_id, won in people],
+            )
+            await self._db.commit()
+
+    async def gif_duels(self, guild_id: int, since: float) -> list[tuple[int, int, bool]]:
+        """Kanal, osoba i czy wygrala, po jednym wierszu na osobe w kazdym pojedynku."""
+        rows = await self._fetchall(
+            "SELECT channel_id, user_id, won FROM gif_duels WHERE guild_id = ? AND at >= ?", (guild_id, since)
+        )
+        return [(row["channel_id"], row["user_id"], bool(row["won"])) for row in rows]
+
+    async def last_gif_duel(self, guild_id: int) -> float:
+        row = await self._fetchone("SELECT MAX(at) FROM gif_duels WHERE guild_id = ?", (guild_id,))
+        return float(row[0]) if row is not None and row[0] is not None else 0.0
+
     # --- pomysly na moduly ---------------------------------------------------
 
     async def sample_lore(self, guild_id: int, newest: int = 30, older: int = 30) -> list[LoreEntry]:
@@ -792,6 +877,12 @@ class MemoryStore:
                 for table in ("user_profiles", "pending_messages", "hits"):
                     await self._db.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
                 await self._db.execute("DELETE FROM reminders WHERE ? IN (user_id, author_id)", (int(user_id),))
+                await self._db.execute(
+                    "DELETE FROM gif_reactions WHERE user_id = ? OR message_id IN (SELECT message_id FROM gifs WHERE user_id = ?)",
+                    (int(user_id), int(user_id)),
+                )
+                for table in ("gifs", "gif_duels"):
+                    await self._db.execute(f"DELETE FROM {table} WHERE user_id = ?", (int(user_id),))
                 await self._db.commit()
             except Exception:
                 await self._db.rollback()

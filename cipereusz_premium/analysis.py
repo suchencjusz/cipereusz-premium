@@ -136,8 +136,8 @@ VOICE_EXAMPLES = (
 )
 
 _WEEKDAYS = ("niedziela", "poniedziałek", "wtorek", "środa", "czwartek", "piątek", "sobota")
-_FORBIDDEN = re.compile(r"\b(messages|visits|pokes|voice_hours|complete_channels|sqlite_\w*|pragma|attach)\b", re.IGNORECASE)
-_OTHER_TABLES = {"pokes", "voice_hours", "complete_channels"}
+_FORBIDDEN = re.compile(r"\b(messages|visits|pokes|science_\w+|voice_hours|complete_channels|sqlite_\w*|pragma|attach)\b", re.IGNORECASE)
+_OTHER_TABLES = {"pokes", "science_studies", "science_trials", "voice_hours", "complete_channels"}
 _ALLOWED_ACTIONS = {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION, sqlite3.SQLITE_RECURSIVE}
 
 

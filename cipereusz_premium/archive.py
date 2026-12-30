@@ -9,11 +9,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, AsyncIterator, Iterable
 
 import aiosqlite
+
+from .science import Result, Study, Trial
 
 log = logging.getLogger(__name__)
 
@@ -109,6 +111,11 @@ class Archive:
                 answered REAL
             )
             """,
+            # badania bota naukowca i ich proby
+            "CREATE TABLE IF NOT EXISTS science_studies (id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL,"
+            " action TEXT NOT NULL, effect TEXT NOT NULL, started REAL NOT NULL, ended REAL, result TEXT)",
+            "CREATE TABLE IF NOT EXISTS science_trials (id INTEGER PRIMARY KEY AUTOINCREMENT, study_id INTEGER NOT NULL,"
+            " at REAL NOT NULL, treated INTEGER NOT NULL, sent INTEGER NOT NULL DEFAULT 0)",
             # godziny (sekundy // 3600), w ktorych na glosowym siedzialy co najmniej trzy osoby
             "CREATE TABLE IF NOT EXISTS voice_hours (guild_id INTEGER NOT NULL, hour INTEGER NOT NULL,"
             " PRIMARY KEY (guild_id, hour)) WITHOUT ROWID",
@@ -342,6 +349,50 @@ class Archive:
             "SELECT kind, at, before, answered FROM pokes WHERE guild_id = ? ORDER BY at", (guild_id,)
         )
         return [(str(kind), float(at), float(before), answered) for kind, at, before, answered in rows]
+
+    # --- badania (naukowiec) -------------------------------------------------
+
+    async def add_study(self, guild_id: int, action: str, effect: str, started: float) -> None:
+        await self._write(
+            "INSERT INTO science_studies (guild_id, action, effect, started) VALUES (?, ?, ?, ?)",
+            [(guild_id, action, effect, started)],
+        )
+
+    async def studies(self, guild_id: int) -> list[Study]:
+        """Od najstarszego; trwajace jest ostatnie i nie ma ended."""
+        rows = await self._fetchall(
+            "SELECT id, action, effect, started, ended, result FROM science_studies WHERE guild_id = ? ORDER BY id", (guild_id,)
+        )
+        return [Study(*row[:5], Result(**json.loads(row[5])) if row[5] else None) for row in rows]
+
+    async def finish_study(self, study: Study) -> None:
+        await self._write(
+            "UPDATE science_studies SET ended = ?, result = ? WHERE id = ?",
+            [(study.ended, json.dumps(asdict(study.result)), study.id)],
+        )
+
+    async def add_trial(self, study_id: int, at: float, treated: bool) -> int:
+        async with self._lock:
+            cursor = await self._db.execute(
+                "INSERT INTO science_trials (study_id, at, treated) VALUES (?, ?, ?)", (study_id, at, treated)
+            )
+            await self._db.commit()
+            return cursor.lastrowid
+
+    async def mark_trial_sent(self, trial_id: int) -> None:
+        await self._write("UPDATE science_trials SET sent = 1 WHERE id = ?", [(trial_id,)])
+
+    async def trials(self, study_id: int) -> list[Trial]:
+        rows = await self._fetchall("SELECT at, treated, sent FROM science_trials WHERE study_id = ? ORDER BY id", (study_id,))
+        return [Trial(at, bool(treated), bool(sent)) for at, treated, sent in rows]
+
+    async def count_between(self, guild_id: int, since: float, until: float) -> tuple[int, int]:
+        """Ile wiadomosci i od ilu osob."""
+        rows = await self._fetchall(
+            "SELECT COUNT(*), COUNT(DISTINCT author_id) FROM messages WHERE guild_id = ? AND at > ? AND at <= ?",
+            (guild_id, since, until),
+        )
+        return rows[0]
 
     # --- glosowy (rytm) ------------------------------------------------------
 

@@ -238,6 +238,7 @@ class ArchiveMixin:
                     await self._night_jobs(guild, now)
                 if POKE_START_HOUR <= now.hour <= POKE_END_HOUR:
                     await self._post_prophecy(guild)
+                    await self._publish_science(guild)
                     if self.config.rhythm_enabled:
                         await self._check_rhythm(guild)
             except Exception:

@@ -115,7 +115,7 @@ class RadioMixin:
         """Audycja: tekst na czat, a na kanale glosowym takze na glos."""
         cooldown = int(self._radio_next.get(guild.id, 0.0) - time.monotonic())
         if guild.id in self._radio_on or cooldown > 0:
-            await say("już jestem na antenie" if guild.id in self._radio_on else f"antena stygnie, za {cooldown}s")
+            await say("już jestem na antenie albo na sali sądowej" if guild.id in self._radio_on else f"antena stygnie, za {cooldown}s")
             return
 
         self._radio_on.add(guild.id)

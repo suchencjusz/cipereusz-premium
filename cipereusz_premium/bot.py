@@ -36,8 +36,10 @@ from .features.analysis import AnalysisMixin
 from .features.anomaly import AnomalyMixin
 from .features.archive import ArchiveMixin
 from .features.chain import ChainMixin
+from .features.character import CharacterMixin, Talk
 from .features.chat import ChatMixin
 from .features.cosmos import CosmosMixin
+from .features.court import CourtMixin
 from .features.double import DoubleMixin
 from .features.echo import EchoMixin
 from .features.epidemic import EpidemicMixin
@@ -54,6 +56,7 @@ from .features.report import ReportMixin
 from .features.reminders import RemindersMixin
 from .features.reposts import RepostsMixin
 from .features.rhythm import RhythmMixin
+from .features.science import ScienceMixin
 from .features.seance import SeanceMixin
 from .features.seismo import SeismoMixin
 from .features.slang import SlangMixin
@@ -74,10 +77,12 @@ _START_RETRY_SECONDS = 60
 class CipekBot(
     AdminMixin,
     ChatMixin,
+    CharacterMixin,
     MemoryMixin,
     VoiceMixin,
     VoiceLogMixin,
     RadioMixin,
+    CourtMixin,
     IdeasMixin,
     StatusMixin,
     ArchiveMixin,
@@ -85,6 +90,7 @@ class CipekBot(
     ProphecyMixin,
     SeanceMixin,
     RhythmMixin,
+    ScienceMixin,
     SeismoMixin,
     EchoMixin,
     CosmosMixin,
@@ -177,11 +183,15 @@ class CipekBot(
         self._ideas_lock = asyncio.Lock()
         self._double_lock = asyncio.Lock()
         self._evolution_lock = asyncio.Lock()
+        self._character_lock = asyncio.Lock()
+        # trwajaca rozmowa na kanale i wersja charakteru, ktora ja prowadzi
+        self._talks: dict[int, Talk] = {}
         # jeden obrazek naraz, zeby seria komend nie zajela calego procesora
         self._wreck_lock = asyncio.Lock()
         self._wreck_next: dict[int, float] = {}
         self.jobs = Jobs()
         self._started_at = time.time()
+        # radio albo sad: jedna audycja naraz na serwerze
         self._radio_on: set[int] = set()
         self._radio_next: dict[int, float] = {}
         self.archive = Archive(config.archive_path)
@@ -218,6 +228,7 @@ class CipekBot(
         self._register_voice_commands()
         self._register_voicelog_commands()
         self._register_radio_commands()
+        self._register_court_commands()
         self._register_ideas_commands()
         self._register_status_commands()
         self._register_archive_commands()
@@ -225,6 +236,7 @@ class CipekBot(
         self._register_prophecy_commands()
         self._register_seance_commands()
         self._register_rhythm_commands()
+        self._register_science_commands()
         self._register_seismo_commands()
         self._register_echo_commands()
         self._register_cosmos_commands()
@@ -237,6 +249,7 @@ class CipekBot(
         self._register_memes_commands()
         self._register_anomaly_commands()
         self._register_evolution_commands()
+        self._register_character_commands()
         self._register_wreck_commands()
         self._register_report_commands()
         self._register_reposts_commands()
@@ -364,6 +377,7 @@ class CipekBot(
             guild_id = message.guild.id
             self.last_activity[guild_id] = _now()
             self._last_channel[guild_id] = message.channel.id
+            await self._character_heard(message)
             uid = sys.intern(str(message.author.id))
             self.recent_participants[guild_id].append((uid, message.author.display_name))
             normalized_content = self._normalize_message_content(message)
@@ -467,6 +481,7 @@ class CipekBot(
         log.exception("blad w komendzie slash %s", getattr(ctx.command, "name", "?"), exc_info=error)
 
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
+        await self._character_reaction(payload)
         await self._update_hit(payload)
 
     async def on_raw_reaction_remove(self, payload: discord.RawReactionActionEvent) -> None:

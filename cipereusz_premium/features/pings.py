@@ -149,6 +149,9 @@ class PingsMixin:
         if resolved_channel is None:
             return
 
+        if await self._science_trial(guild, resolved_channel, int(target_record.user_id), target_record.username):
+            return
+
         if self.config.detonator_enabled and self.archive.is_open:
             await self._detonate(guild, resolved_channel, int(target_record.user_id), target_record.username)
             return
@@ -196,6 +199,8 @@ class PingsMixin:
             else:
                 channel = self._pick_text_channel(guild)
             try:
+                if await self._science_measuring(guild.id):
+                    continue
                 pinged = await self._maybe_ping_allowed_bot(guild, channel)
                 if not pinged:
                     await self._run_random_ping(guild, channel)

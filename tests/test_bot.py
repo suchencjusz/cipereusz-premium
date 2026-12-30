@@ -27,7 +27,7 @@ try:
     from cipereusz_premium.config import load_config
     from cipereusz_premium.llm import OPENROUTER_URL, _must_reason
     from cipereusz_premium.persona import force_mode, forced_mode
-    from cipereusz_premium.memory import MessageRecord
+    from cipereusz_premium.memory import MemoryStore, MessageRecord
     from cipereusz_premium.persona import REPLY_REMINDER
     from cipereusz_premium.text import fold
 except ImportError as exc:
@@ -141,7 +141,7 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
     async def test_leaves_voice_when_told_aloud(self) -> None:
         channel, session = FakeChannel(5), self._on_voice()
         with mock.patch.object(self.bot, "get_channel", return_value=channel):
-            await self.bot.reply_to_voice(session, ZENOBI, "Cipek, wyjdź!")
+            await self.bot.leave_when_told(session, ZENOBI, "Cipek, wyjdź!")
         session.disconnect.assert_awaited_once()
         self.assertEqual((channel.sent, self.bot.voice_sessions, self.requests),
                          (["> Zenobi: Cipek, wyjdź!\nno to nara"], {}, []))
@@ -789,7 +789,7 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         answer = make_message(2, BOT, "nazwali mnie po imieniu", channel, reactions=[star],
                               reference=SimpleNamespace(message_id=1, resolved=None))
         channel.past = [question, answer]
-        payload = SimpleNamespace(emoji="⭐", guild_id=GUILD, channel_id=5, message_id=2)
+        payload = SimpleNamespace(user_id=ZENOBI.id, member=ZENOBI, emoji="⭐", guild_id=GUILD, channel_id=5, message_id=2)
         with mock.patch.object(self.bot, "get_channel", return_value=channel):
             await self.bot.on_raw_reaction_add(payload)
             self.assertEqual(
@@ -1079,12 +1079,35 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         zip_path = await self.bot._build_export_zip()
         self.addCleanup(os.remove, zip_path)
         with zipfile.ZipFile(zip_path) as archive:
+            self.assertIsNone(archive.testzip())
+            self.assertEqual({entry.compress_type for entry in archive.infolist()}, {zipfile.ZIP_BZIP2})
             raw = archive.read("pomysly.json").decode("utf-8")
+            with tempfile.TemporaryDirectory() as folder:
+                restored = MemoryStore(archive.extract("database.sqlite3", folder))
+                await restored.open()
+                try:
+                    self.assertEqual(await restored.export_ideas(), await memory.export_ideas())
+                finally:
+                    await restored.close()
         self.assertIn("Trąbka", raw)
         self.assertEqual(
             [(idea["guild_id"], idea["title"], idea["body"], idea["dismissed"]) for idea in json.loads(raw)],
             [(str(GUILD), "Trąbka", "", True), (str(GUILD), "Ruletka", "losuje", False)],
         )
+
+    async def test_export_respects_upload_limit_from_discord(self) -> None:
+        admin = SimpleNamespace(id=self.bot.config.admin_user_id)
+        for limit, sent in ((1, False), (20 * 1024 * 1024, True)):
+            with self.subTest(limit=limit):
+                ctx = SimpleNamespace(
+                    author=admin, is_app=True, attachment_size_limit=limit,
+                    defer=mock.AsyncMock(), respond=mock.AsyncMock(),
+                )
+                await self.bot.get_command("eksport").callback(ctx)
+                ctx.respond.assert_awaited_once()
+                self.assertEqual("file" in ctx.respond.call_args.kwargs, sent)
+                if sent:
+                    ctx.respond.call_args.kwargs["file"].close()
 
     async def test_ideas_in_background_need_own_server(self) -> None:
         invent = mock.AsyncMock()

@@ -84,6 +84,27 @@ class TestMemory(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await self.store.add_lore(GUILD, "przypal", "Zenobi zgubił w tramwaju szlifierkę!", ["10"]))
         self.assertTrue(await self.store.add_lore(GUILD, "przypal", "Zenobi spalił frytki", ["10"]))
 
+    async def test_debts_with_other_amount_or_direction_are_kept(self) -> None:
+        await self.store.open()
+        debts = [
+            "Bartek wisi Oli 50 zł",
+            "Bartek wisi Oli 200 zł",
+            "Ola wisi Bartkowi 50 zł",
+            "Bartek wisi Ani 50 zł",
+            "Bartek wisi Oli pięćdziesiąt złotych",
+            "Bartek wisi Oli sto złotych",
+        ]
+        for text in debts:
+            self.assertTrue(await self.store.add_lore(GUILD, "dlug", text, ["10", "20"]), text)
+        for text in [*debts, "bartek wisi Oli 50 zł!"]:
+            self.assertFalse(await self.store.add_lore(GUILD, "dlug", text, ["10", "20"]), text)
+
+    async def test_other_number_or_doer_is_not_duplicate(self) -> None:
+        await self.store.open()
+        for text in ("Bartek obiecał Oli 5 piw", "Bartek obiecał Oli 15 piw", "Ola obiecała Bartkowi 5 piw"):
+            self.assertTrue(await self.store.add_lore(GUILD, "obietnica", text, ["10", "20"]), text)
+        self.assertFalse(await self.store.add_lore(GUILD, "obietnica", "Bartek obiecał 5 piw Oli", ["10", "20"]))
+
     async def test_profile_is_replaced_and_aliases_merge(self) -> None:
         await self.store.open()
         await self.store.save_profile("10", "Zenobi", "stary opis", ["cesarz"])

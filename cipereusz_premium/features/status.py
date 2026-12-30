@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import logging
@@ -31,11 +32,11 @@ from .common import _now, _now_local
 log = logging.getLogger(__name__)
 
 _HELP_GROUPS = (
-    ("rozmowa i pamięć", ("pomoc", "pamiec", "tryb", "raport", "radio", "sponsor")),
+    ("rozmowa i pamięć", ("pomoc", "pamiec", "tryb", "charakter", "raport", "radio", "sponsor")),
     ("słowa i osoby", ("kod", "slownik", "epidemia", "symbioza", "wzor", "cmentarz", "gramatyka")),
-    ("archiwum", ("duch", "rytm", "cisza", "detonator", "sejsmograf", "kosmos", "sobowtor", "bylo", "wedrowki")),
+    ("archiwum", ("duch", "rytm", "cisza", "detonator", "nauka", "sejsmograf", "kosmos", "sobowtor", "bylo", "wedrowki")),
     ("stan bota", ("api",)),
-    ("głosowy", ("glosowy", "echo", "dolacz", "wyjdz")),
+    ("głosowy", ("sad", "glosowy", "echo", "dolacz", "wyjdz")),
     ("obrazki", ("masakra", "dziwadlo", "anomalia", "ewolucja")),
 )
 _HELP_ABOUT = (
@@ -199,8 +200,8 @@ class StatusMixin:
 
             try:
                 size = os.path.getsize(zip_path)
-                # limit uploadu bota bez boosta serwera to zwykle 25MB, zostawiam margines
-                if size > 24 * 1024 * 1024:
+                # limit podaje discord przy kazdej komendzie, 10MB to najnizszy, jaki bywal
+                if size > (ctx.attachment_size_limit or 10 * 1024 * 1024):
                     await ctx.respond(
                         f"eksport gotowy ({size / 1024 / 1024:.1f}MB) ale to za duzo zeby "
                         f"wyslac przez discorda - zabierz go recznie z kontenera: {zip_path}",
@@ -244,38 +245,41 @@ class StatusMixin:
             db_export_path = os.path.join(export_dir, "database.sqlite3")
             await self.memory.export_to(db_export_path)
 
+            stats = self.llm.stats
+            info = {
+                "exported_at": _now().isoformat(),
+                "bot_user": str(self.user) if self.user else None,
+                "guild_ids": [guild.id for guild in self.guilds],
+                "api_stats": {
+                    "chat_requests": stats.chat_requests,
+                    "vision_requests": stats.vision_requests,
+                    "memory_requests": stats.memory_requests,
+                    "stt_requests": stats.stt_requests,
+                    "tts_requests": stats.tts_requests,
+                    "tool_calls": stats.tool_calls,
+                    "failures": stats.failures,
+                    "total_tokens": stats.total_tokens,
+                    "prompt_tokens": stats.prompt_tokens,
+                    "completion_tokens": stats.completion_tokens,
+                },
+            }
+            ideas = await self.memory.export_ideas()
             zip_path = os.path.join(tempfile.gettempdir(), f"cipereusz-eksport-{int(time.time())}.zip")
-            with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-                zf.write(db_export_path, arcname="database.sqlite3")
 
-                log_path = Path(self.config.log_file)
-                if log_path.parent.exists():
-                    for candidate in sorted(log_path.parent.glob(log_path.name + "*")):
-                        if candidate.is_file():
-                            zf.write(candidate, arcname=f"logs/{candidate.name}")
+            def pack() -> None:
+                # bzip2 pakuje tekst duzo ciasniej niz zwykly zip, a lzma daje tyle samo i trwa 8 razy dluzej
+                with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_BZIP2, compresslevel=9) as zf:
+                    zf.write(db_export_path, arcname="database.sqlite3")
+                    log_path = Path(self.config.log_file)
+                    if log_path.parent.exists():
+                        for candidate in sorted(log_path.parent.glob(log_path.name + "*")):
+                            if candidate.is_file():
+                                zf.write(candidate, arcname=f"logs/{candidate.name}")
+                    zf.writestr("info.json", json.dumps(info, indent=2, ensure_ascii=False))
+                    zf.writestr("pomysly.json", json.dumps(ideas, indent=2, ensure_ascii=False))
 
-                stats = self.llm.stats
-                info = {
-                    "exported_at": _now().isoformat(),
-                    "bot_user": str(self.user) if self.user else None,
-                    "guild_ids": [guild.id for guild in self.guilds],
-                    "api_stats": {
-                        "chat_requests": stats.chat_requests,
-                        "vision_requests": stats.vision_requests,
-                        "memory_requests": stats.memory_requests,
-                        "stt_requests": stats.stt_requests,
-                        "tts_requests": stats.tts_requests,
-                        "tool_calls": stats.tool_calls,
-                        "failures": stats.failures,
-                        "total_tokens": stats.total_tokens,
-                        "prompt_tokens": stats.prompt_tokens,
-                        "completion_tokens": stats.completion_tokens,
-                    },
-                }
-                zf.writestr("info.json", json.dumps(info, indent=2, ensure_ascii=False))
-                ideas = await self.memory.export_ideas()
-                zf.writestr("pomysly.json", json.dumps(ideas, indent=2, ensure_ascii=False))
-
+            # w watku, bo pakowanie trwa kilka sekund i bot by w tym czasie zamarl
+            await asyncio.to_thread(pack)
             log.info("eksport danych gotowy: %s (%d bajtow)", zip_path, os.path.getsize(zip_path))
             return zip_path
         finally:

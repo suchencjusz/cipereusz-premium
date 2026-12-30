@@ -163,6 +163,11 @@ def fold(text: str) -> str:
     return "".join(char for char in decomposed if not unicodedata.combining(char))
 
 
+def all_words(text: str) -> list[str]:
+    """Wszystkie slowa i liczby po kolei, takze krotkie ("Oli", "50"); "50zl" to "50" i "zl"."""
+    return re.findall(r"\d+|[a-z]+", fold(_PROTECTED_RE.sub(" ", text)))
+
+
 def content_words(text: str) -> set[str]:
     """Znaczace slowa tekstu, bez polskich znakow i bez wypelniaczy."""
     words = re.findall(r"[a-z0-9]{4,}", fold(_PROTECTED_RE.sub(" ", text)))

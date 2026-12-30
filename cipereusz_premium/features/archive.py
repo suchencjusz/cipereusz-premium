@@ -6,7 +6,7 @@ import asyncio
 import logging
 import re
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Iterable
 
 import discord
@@ -18,6 +18,9 @@ from ..jobs import tracked
 from .common import _get_local_tz, _now_local
 
 log = logging.getLogger(__name__)
+
+# co ile dni bot sam dociaga w nocy to, co mu ucieklo, np. gdy nie dzialal
+_NIGHT_DOWNLOAD_DAYS = 3
 
 
 class ArchiveMixin:
@@ -100,17 +103,23 @@ class ArchiveMixin:
         ]
 
     @tracked("pobiera historię czatu")
-    async def _download_history(self, guild: discord.Guild, channels: list[Any], report_channel: Any) -> None:
-        """Dociaga stare wiadomosci. Zawsze cala historie, bo luka moze byc za dowolnie wieloma znanymi."""
+    async def _download_history(self, guild: discord.Guild, channels: list[Any], report_channel: Any = None) -> bool:
+        """Dociaga brakujace wiadomosci. Zwraca, czy obylo sie bez bledow.
+
+        Z komendy zawsze cala historie, bo luka moze byc za dowolnie wieloma znanymi. Bez report_channel
+        (w nocy) nic nie pisze i czyta kazdy kanal tylko od jego ostatniego pelnego przejrzenia.
+        """
+        quiet = report_channel is None
         self._downloading.add(guild.id)
         started = time.monotonic()
         added = seen = 0
         broken: list[str] = []
         status = None
-        try:
-            status = await report_channel.send("📥 pobieram historię…")
-        except discord.HTTPException:
-            pass
+        if not quiet:
+            try:
+                status = await report_channel.send("📥 pobieram historię…")
+            except discord.HTTPException:
+                pass
 
         async def progress(text: str) -> None:
             if status is None:
@@ -126,7 +135,7 @@ class ArchiveMixin:
                     new, read = await self._download_channel(
                         channel, lambda read, i=index, c=channel: progress(
                             f"kanał {i}/{len(channels)} (#{c.name}), przejrzane {seen + read}"
-                        )
+                        ), only_new=quiet,
                     )
                 except Exception:
                     log.exception("pobierz: kanal #%s przerwany (gildia=%s)", channel.name, guild.id)
@@ -143,6 +152,8 @@ class ArchiveMixin:
         since = f", najstarsza z {datetime.fromtimestamp(first, _get_local_tz()):%d.%m.%Y}" if first else ""
         minutes = (time.monotonic() - started) / 60
         log.info("pobierz: gildia=%s przejrzane=%d nowe=%d razem=%d", guild.id, seen, added, total)
+        if quiet:
+            return not broken
         try:
             await report_channel.send(
                 f"📚 archiwum: nowych {added}, razem {total}{since} ({minutes:.0f} min)"
@@ -150,12 +161,19 @@ class ArchiveMixin:
             )
         except discord.HTTPException:
             log.warning("pobierz: nie da sie wyslac podsumowania", exc_info=True)
+        return not broken
 
-    async def _download_channel(self, channel: Any, progress: Callable[[int], Awaitable[None]]) -> tuple[int, int]:
+    async def _download_channel(
+        self, channel: Any, progress: Callable[[int], Awaitable[None]], only_new: bool = False
+    ) -> tuple[int, int]:
         added = read = 0
+        # do kiedy kanal jest przejrzany w calosci; godzina zapasu na rozjechane zegary
+        key, started = f"pobrane:{channel.id}", time.time() - 3600
+        done = await self.memory.get_setting(key) if only_new else ""
+        after = datetime.fromtimestamp(float(done), timezone.utc) if done else None
         batch: list[ArchivedMessage] = []
         try:
-            async for message in channel.history(limit=None, oldest_first=False):
+            async for message in channel.history(limit=None, after=after, oldest_first=False):
                 read += 1
                 row = self._to_archive(message)
                 if row is not None:
@@ -167,7 +185,31 @@ class ArchiveMixin:
                     await progress(read)
         except discord.Forbidden:
             log.info("pobierz: brak dostepu do #%s", getattr(channel, "name", channel.id))
-        return added + await self.archive.add(batch), read
+            return added + await self.archive.add(batch), read
+        added += await self.archive.add(batch)
+        await self.memory.set_setting(key, str(started))
+        return added, read
+
+    async def _start_night_download(self, guild: discord.Guild, now: datetime) -> None:
+        """Co kilka dni miedzy 2 a 6 po cichu dociaga brakujace wiadomosci; po bledzie probuje nastepnej nocy."""
+        key = f"nocne_pobieranie:{guild.id}"
+        if not 2 <= now.hour < 6 or guild.id in self._downloading:
+            return
+        if f"{now:%Y-%m-%d}" < await self.memory.get_setting(key):
+            return
+
+        channels = self._readable_channels(guild)
+
+        async def download() -> None:
+            complete = await self._download_history(guild, channels)
+            days = _NIGHT_DOWNLOAD_DAYS if complete else 1
+            await self.memory.set_setting(key, f"{now + timedelta(days=days):%Y-%m-%d}")
+
+        # osobne zadanie, bo pierwszy raz czyta cala historie, a reszta nocnych spraw nie moze na to czekac
+        self._downloading.add(guild.id)
+        task = asyncio.create_task(download())
+        self._archive_tasks.add(task)
+        task.add_done_callback(self._archive_tasks.discard)
 
     async def _note_voice(self, guild: discord.Guild) -> None:
         """Godzina, w ktorej na jakims kanale glosowym siedza co najmniej trzy osoby."""
@@ -187,11 +229,13 @@ class ArchiveMixin:
         for guild in self.guilds:
             try:
                 await self._note_voice(guild)
+                await self._start_night_download(guild, now)
                 # nocny serwer moze pracowac cala dobe, wiec dzienne sprawy ida niezaleznie
                 if self._night_window(2, 6) and await self._night_turn():
                     await self._night_jobs(guild, now)
                 if POKE_START_HOUR <= now.hour <= POKE_END_HOUR:
                     await self._post_prophecy(guild)
+                    await self._publish_science(guild)
                     if self.config.rhythm_enabled:
                         await self._check_rhythm(guild)
             except Exception:

@@ -16,7 +16,6 @@ from discord.ext import bridge, tasks
 from ..jobs import tracked
 from ..persona import REPLY_REMINDER
 from ..radio import HAUNT_EFFECT, HAUNT_PERSONA
-from ..stt import tells_to_leave
 from ..text import ChatTurn, drop_raw_mentions, fold, speech_text, truncate_words
 from ..voice import VoiceSession
 from .common import _BUSY_REPLY, _NO_MODEL, _TURN_MAX_CHARS, Draft, _get_local_tz, _now, _now_local
@@ -123,16 +122,21 @@ class VoiceMixin:
             await session.disconnect()
             self.voice_sessions.pop(member.guild.id, None)
 
+    async def leave_when_told(self, session: VoiceSession, user: Any, text: str) -> None:
+        """Ktos wyprosil bota na glos."""
+        if self.voice_sessions.get(session.guild.id) is not session or not await self._leave_voice(session.guild.id):
+            return
+        channel = self.get_channel(session.text_channel_id)
+        if channel is not None:
+            name = getattr(user, "display_name", None) or "ktoś z głosowego"
+            await channel.send(f"> {name}: {discord.utils.escape_mentions(text)}\n{_BYE}")
+
     async def reply_to_voice(self, session: VoiceSession, user: Any, text: str) -> None:
         """Odpowiedz na wypowiedz z kanalu glosowego: na czat (z cytatem) i na glos."""
         channel = self.get_channel(session.text_channel_id)
-        name = getattr(user, "display_name", None) or "ktoś z głosowego"
-        if tells_to_leave(text) and await self._leave_voice(session.guild.id):
-            if channel is not None:
-                await channel.send(f"> {name}: {discord.utils.escape_mentions(text)}\n{_BYE}")
-            return
         if channel is None:
             return
+        name = getattr(user, "display_name", None) or "ktoś z głosowego"
         text = truncate_words(text, _TURN_MAX_CHARS)
         if await self._radio_request(session.guild, channel, user, text, channel.send):
             return

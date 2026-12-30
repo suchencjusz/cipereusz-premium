@@ -47,6 +47,7 @@ from .features.evolution import EvolutionMixin
 from .features.ideas import IdeasMixin
 from .features.images import ImagesMixin
 from .features.journeys import JourneysMixin
+from .features.language import LanguageMixin
 from .features.memes import MemesMixin
 from .features.memory import MemoryMixin
 from .features.pings import PingsMixin
@@ -101,6 +102,7 @@ class CipekBot(
     JourneysMixin,
     AnalysisMixin,
     ImagesMixin,
+    LanguageMixin,
     MemesMixin,
     AnomalyMixin,
     EvolutionMixin,
@@ -186,6 +188,7 @@ class CipekBot(
         self._character_lock = asyncio.Lock()
         # trwajaca rozmowa na kanale i wersja charakteru, ktora ja prowadzi
         self._talks: dict[int, Talk] = {}
+        self._language_lock = asyncio.Lock()
         # jeden obrazek naraz, zeby seria komend nie zajela calego procesora
         self._wreck_lock = asyncio.Lock()
         self._wreck_next: dict[int, float] = {}
@@ -250,6 +253,7 @@ class CipekBot(
         self._register_anomaly_commands()
         self._register_evolution_commands()
         self._register_character_commands()
+        self._register_language_commands()
         self._register_wreck_commands()
         self._register_report_commands()
         self._register_reposts_commands()
@@ -291,6 +295,7 @@ class CipekBot(
             await self.gallery.open()
             start(self.describe_images)
             start(self.evolution_watchdog)
+            start(self.language_watchdog)
 
         start(self.idle_watchdog)
         start(self.random_ping_watchdog)
@@ -326,6 +331,7 @@ class CipekBot(
         self.double_watchdog.cancel()
         self.describe_images.cancel()
         self.evolution_watchdog.cancel()
+        self.language_watchdog.cancel()
         for task in self._archive_tasks:
             task.cancel()
 

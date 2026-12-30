@@ -37,7 +37,7 @@ _HELP_GROUPS = (
     ("archiwum", ("duch", "rytm", "cisza", "detonator", "nauka", "sejsmograf", "kosmos", "sobowtor", "bylo", "wedrowki")),
     ("stan bota", ("api",)),
     ("głosowy", ("sad", "glosowy", "echo", "dolacz", "wyjdz")),
-    ("obrazki", ("masakra", "dziwadlo", "anomalia", "ewolucja")),
+    ("obrazki", ("masakra", "dziwadlo", "anomalia", "ewolucja", "jezyk")),
 )
 _HELP_ABOUT = (
     "cipereusz premium, dla znajomych cipek: bot, który siedzi na serwerze jak jeszcze jeden kumpel, "
@@ -335,6 +335,7 @@ class StatusMixin:
             ("sobowtór", self.double_watchdog, config.archive_enabled),
             ("opisy obrazków", self.describe_images, config.memes_enabled),
             ("ewolucja obrazków", self.evolution_watchdog, config.memes_enabled),
+            ("własny język", self.language_watchdog, config.memes_enabled),
         ]
 
     async def _status_plan(self, guild: discord.Guild) -> list[str]:

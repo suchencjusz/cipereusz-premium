@@ -20,12 +20,9 @@ _USER_ID_RE = re.compile(r"\d{17,20}")
 
 class MemoryMixin:
     def _register_memory_commands(self) -> None:
-        @self.bridge_command(name="teczka", aliases=["db", "baza"])
+        @self.admin_command(name="teczka", aliases=["db", "baza"])
         async def teczka(ctx: bridge.BridgeContext) -> None:
-            """(admin) ile bot ma profili, wspomnien i obrazkow"""
-            if ctx.author.id != self.config.admin_user_id:
-                await ctx.respond("nie dla ciebie", ephemeral=True)
-                return
+            """ile bot ma profili, wspomnien i obrazkow"""
             stats = await self.memory.get_stats()
             embed = discord.Embed(title="teczka", color=discord.Color.dark_teal())
             embed.add_field(name="profile", value=str(stats["profiles"]), inline=True)
@@ -54,14 +51,11 @@ class MemoryMixin:
                 return
             await ctx.respond(embed=embed, ephemeral=True)
 
-        @self.bridge_command(name="zapomnij", aliases=["forget"])
+        @self.admin_command(name="zapomnij", aliases=["forget"])
         @bridge.bridge_option("co", str, required=False, default="", description="numer wpisu albo: wszystko")
         @bridge.bridge_option("kto", discord.User, required=False, default=None, description="czyje wszystko")
         async def zapomnij(ctx: bridge.BridgeContext, co: str = "", kto: discord.User = None) -> None:
-            """(admin) kasuje wpis o numerze z /pamiec albo wszystko o wskazanej osobie"""
-            if ctx.author.id != self.config.admin_user_id:
-                await ctx.respond("zapominac moze tylko admin bota", ephemeral=True)
-                return
+            """kasuje wpis o numerze z /pamiec albo wszystko o wskazanej osobie"""
             co = co.strip().lower()
             if co.isdecimal():
                 found = await self.memory.forget_entry(int(co))
@@ -71,7 +65,9 @@ class MemoryMixin:
                 pictures = await self.gallery.forget_user(str(kto.id)) if self.gallery.is_open else 0
                 if self.gallery.is_open:
                     await self._forget_in_evolution()
+                    await self._forget_in_language(kto.id)
                 archived = await self.archive.forget_user(kto.id) if self.archive.is_open else 0
+                self._parallel.clear()
                 visits = await self.voicelog.forget_user(kto.id) if self.voicelog.is_open else 0
                 message = (
                     f"skasowane: profil, wspomnienia ({removed}), obrazki ({pictures}), "
@@ -81,12 +77,9 @@ class MemoryMixin:
                 message = "podaj numer wpisu z /pamiec albo: wszystko @osoba"
             await ctx.respond(message, ephemeral=True)
 
-        @self.bridge_command(name="dbtest", aliases=["bazatest", "testdb"])
+        @self.admin_command(name="dbtest", aliases=["bazatest", "testdb"])
         async def dbtest(ctx: bridge.BridgeContext) -> None:
-            """(admin) sprawdza, czy baza danych dziala"""
-            if ctx.author.id != self.config.admin_user_id:
-                await ctx.respond("nie dla ciebie", ephemeral=True)
-                return
+            """sprawdza, czy baza danych dziala"""
             await ctx.defer(ephemeral=True)
             result = await self.memory.health_check()
             if result.get("ok"):
@@ -97,12 +90,9 @@ class MemoryMixin:
                 message = f"db fail {result.get('error', 'unknown')}"
             await ctx.respond(message, ephemeral=True)
 
-        @self.bridge_command(name="uczsie", aliases=["learn", "historia"])
+        @self.admin_command(name="uczsie", aliases=["learn", "historia"])
         async def uczsie(ctx: bridge.BridgeContext) -> None:
-            """(admin) uczy pamiec bota z 1000 ostatnich wiadomosci tego kanalu"""
-            if ctx.author.id != self.config.admin_user_id:
-                await ctx.respond("nie dla ciebie", ephemeral=True)
-                return
+            """uczy pamiec bota z 1000 ostatnich wiadomosci tego kanalu"""
             if ctx.guild is None:
                 await ctx.respond("brak gildii", ephemeral=True)
                 return
@@ -143,7 +133,7 @@ class MemoryMixin:
         description = truncate_words("\n\n".join(lines), 4000)
         title = "twoja teczka" if is_self else f"teczka: {target.display_name}"
         embed = discord.Embed(title=title, description=description, color=discord.Color.dark_teal())
-        embed.set_footer(text="kasowac moze tylko admin bota: /zapomnij <numer> albo /zapomnij wszystko @osoba")
+        embed.set_footer(text="kasowac moze tylko admin bota: /admin zapomnij <numer> albo /admin zapomnij wszystko @osoba")
         return embed
 
     def _own_names(self, guild_id: int) -> set[str]:

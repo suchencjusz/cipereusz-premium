@@ -25,13 +25,10 @@ _NIGHT_DOWNLOAD_DAYS = 3
 
 class ArchiveMixin:
     def _register_archive_commands(self) -> None:
-        @self.bridge_command(name="pobierz")
+        @self.admin_command(name="pobierz", server_only=True)
         @bridge.bridge_option("tylko_ten", bool, required=False, default=False, description="tylko ten kanal")
         async def pobierz(ctx: bridge.BridgeContext, tylko_ten: bool = False) -> None:
-            """(admin) dociaga do archiwum stare wiadomosci ze wszystkich kanalow"""
-            if ctx.author.id != self.config.admin_user_id or ctx.guild is None:
-                await ctx.respond("nie dla ciebie", ephemeral=True)
-                return
+            """dociaga do archiwum stare wiadomosci ze wszystkich kanalow"""
             if not self.archive.is_open:
                 await ctx.respond("archiwum jest wyłączone (ARCHIVE_ENABLED=0)", ephemeral=True)
                 return
@@ -160,7 +157,7 @@ class ArchiveMixin:
         try:
             await report_channel.send(
                 f"📚 archiwum: nowych {added}, razem {total}{since} ({minutes:.0f} min)"
-                + (f"\n⚠️ przerwane błędem, puść /pobierz jeszcze raz: {', '.join(broken)}"[:1500] if broken else "")
+                + (f"\n⚠️ przerwane błędem, puść /admin pobierz jeszcze raz: {', '.join(broken)}"[:1500] if broken else "")
             )
         except discord.HTTPException:
             log.warning("pobierz: nie da sie wyslac podsumowania", exc_info=True)

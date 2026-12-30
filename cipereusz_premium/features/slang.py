@@ -67,26 +67,25 @@ class SlangMixin:
             await ctx.respond(embed=await self._graveyard_embed(ctx.guild))
 
         @self.bridge_command(name="gramatyka")
-        @bridge.bridge_option(
-            "ustaw", str, required=False, default="", choices=["wlacz", "wylacz"],
-            description="(admin) czy bot ma sam mowic waszym slangiem",
-        )
-        async def gramatyka(ctx: bridge.BridgeContext, ustaw: str = "") -> None:
+        async def gramatyka(ctx: bridge.BridgeContext) -> None:
             """jak na tym serwerze przekreca sie slowa"""
             if ctx.guild is None or not self.archive.is_open or not self.config.scribe_enabled:
                 await ctx.respond("skryba jest wyłączony", ephemeral=True)
                 return
-            if ustaw:
-                if ctx.author.id != self.config.admin_user_id:
-                    await ctx.respond("nie dla ciebie", ephemeral=True)
-                    return
-                await self.memory.set_setting(f"slang_off:{ctx.guild.id}", "" if ustaw == "wlacz" else "1")
-                await ctx.respond(
-                    "dobra, mówię waszym slangiem" if ustaw == "wlacz" else "dobra, już nie przedrzeźniam", ephemeral=True
-                )
-                return
             await ctx.defer()
             await ctx.respond(embed=await self._grammar_embed(ctx.guild.id))
+
+        @self.admin_command(name="gramatyka", server_only=True)
+        @bridge.bridge_option("ustaw", str, choices=["wlacz", "wylacz"], description="czy bot ma sam mowic waszym slangiem")
+        async def ustaw_gramatyke(ctx: bridge.BridgeContext, ustaw: str) -> None:
+            """wlacza albo wylacza mowienie waszym slangiem"""
+            if not self.archive.is_open or not self.config.scribe_enabled:
+                await ctx.respond("skryba jest wyłączony", ephemeral=True)
+                return
+            await self.memory.set_setting(f"slang_off:{ctx.guild.id}", "" if ustaw == "wlacz" else "1")
+            await ctx.respond(
+                "dobra, mówię waszym slangiem" if ustaw == "wlacz" else "dobra, już nie przedrzeźniam", ephemeral=True
+            )
 
     async def _words(self, guild_id: int) -> words.Corpus:
         """Slowa z archiwum, liczone najwyzej raz na godzine."""
@@ -134,7 +133,7 @@ class SlangMixin:
             f"**{entry.word}** — {definitions.get(entry.word) or '(bez definicji)'}\n"
             f"-# {entry.count}×, {len(entry.authors)} osób, {2 ** corpus.lift(entry.word):.0f}× częściej niż w polszczyźnie"
             for entry in entries
-        )[:4000] or "za mało archiwum, admin może dociągnąć historię przez /pobierz"
+        )[:4000] or "za mało archiwum, admin może dociągnąć historię przez /admin pobierz"
         embed.set_footer(text="słowa, których używacie dużo częściej niż reszta Polski; /slownik <słowo> pokaże jedno")
         return embed
 
@@ -178,7 +177,7 @@ class SlangMixin:
         embed = discord.Embed(title="⚰️ cmentarz słów", color=discord.Color.dark_grey())
         first = min((entry.first for entry in corpus.stats.values()), default=corpus.last_at)
         if corpus.last_at - first < 90 * 86400:
-            embed.description = "archiwum ma mniej niż trzy miesiące, nikt jeszcze nie zdążył umrzeć. admin może dociągnąć historię przez /pobierz"
+            embed.description = "archiwum ma mniej niż trzy miesiące, nikt jeszcze nie zdążył umrzeć. admin może dociągnąć historię przez /admin pobierz"
             return embed
         dead = words.dead_words(corpus, await self._names(guild.id))
         embed.description = "\n".join(
@@ -256,7 +255,7 @@ class SlangMixin:
         speaking = not await self.memory.get_setting(f"slang_off:{guild_id}")
         embed.set_footer(text=(
             "liczę tylko przekręcenia, których używają co najmniej dwie osoby. "
-            + ("czasem mówię tak samo (admin: /gramatyka wylacz)" if speaking else "sam tak nie mówię (admin: /gramatyka wlacz)")
+            + ("czasem mówię tak samo (/admin gramatyka wylacz)" if speaking else "sam tak nie mówię (/admin gramatyka wlacz)")
         ))
         return embed
 

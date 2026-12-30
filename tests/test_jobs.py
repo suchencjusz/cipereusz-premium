@@ -50,7 +50,7 @@ class TestStatus(unittest.IsolatedAsyncioTestCase):
         ctx = SimpleNamespace(
             author=author, guild=SimpleNamespace(id=GUILD), is_app=is_app, defer=mock.AsyncMock(), respond=mock.AsyncMock()
         )
-        await self.bot.get_command("status").callback(ctx)
+        await self.bot.get_command("admin status").callback(ctx)
         return ctx.respond.await_args_list
 
     async def test_only_admin_and_only_in_private(self) -> None:

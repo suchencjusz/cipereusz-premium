@@ -35,16 +35,13 @@ _ARCHIVE_SHARE = 0.8
 
 class MemesMixin:
     def _register_memes_commands(self) -> None:
-        @self.bridge_command(name="zbierzobrazki")
+        @self.admin_command(name="zbierzobrazki")
         @bridge.bridge_option(
             "ilosc", int, required=False, default=2000, min_value=10, max_value=20000,
             description="ile ostatnich wiadomosci przejrzec",
         )
         async def zbierzobrazki(ctx: bridge.BridgeContext, ilosc: int = 2000) -> None:
-            """(admin) dodaje do archiwum stare obrazki z tego kanalu"""
-            if ctx.author.id != self.config.admin_user_id:
-                await ctx.respond("nie dla ciebie", ephemeral=True)
-                return
+            """dodaje do archiwum stare obrazki z tego kanalu"""
             if ctx.guild is None or not self.gallery.is_open:
                 await ctx.respond("archiwum obrazkow jest wylaczone", ephemeral=True)
                 return

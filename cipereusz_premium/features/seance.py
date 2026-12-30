@@ -19,7 +19,7 @@ from .common import _get_local_tz, _now_local
 _SILENT = (
     f"🕯️ duchy milczą. potrzebuję co najmniej {seance.MIN_MESSAGES} wiadomości od "
     f"{seance.DAY_START_HOUR}:00 i {seance.MIN_DAYS} dawnych dni, w których o tej porze było ich tyle samo. "
-    "starsze wiadomości dociąga admin przez /pobierz"
+    "starsze wiadomości dociąga admin przez /admin pobierz"
 )
 
 

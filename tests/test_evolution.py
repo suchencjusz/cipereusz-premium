@@ -241,7 +241,7 @@ class TestBotEvolution(unittest.IsolatedAsyncioTestCase):
         await self.bot._forget_in_evolution()
         self.assertIsNotNone(await self.game())
         admin = SimpleNamespace(author=SimpleNamespace(id=self.bot.config.admin_user_id), respond=mock.AsyncMock())
-        await self.bot.get_command("zapomnij").callback(admin, "wszystko", KLAKSON)
+        await self.bot.get_command("admin zapomnij").callback(admin, "wszystko", KLAKSON)
         self.assertIsNone(await self.game())
         self.assertEqual(self.files(), [])
 

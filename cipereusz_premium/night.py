@@ -87,7 +87,7 @@ def split_thought(message: Any) -> tuple[str, str]:
 
 
 def _why(exc: Exception, model: str) -> str:
-    """Powod bledu do /noc i /status."""
+    """Powod bledu do /admin noc i /admin status."""
     if getattr(exc, "status_code", None) == 404:
         return f"brak modelu, zrób na serwerze: ollama pull {model}"
     if "context size" in str(exc) or "context length" in str(exc):
@@ -138,7 +138,7 @@ class NightModel:
         self._lock = asyncio.Lock()
         self._checked = (float("-inf"), False)
         self._woken = float("-inf")
-        # do /api i /noc
+        # do /api i /admin noc
         self.answered = 0
         self.failures = 0
         self.last_reason = ""

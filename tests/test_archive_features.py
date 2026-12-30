@@ -409,11 +409,10 @@ class TestBotArchive(unittest.IsolatedAsyncioTestCase):
         from cipereusz_premium.features.status import _HELP_GROUPS
 
         listed = [name for _, names in _HELP_GROUPS for name in names]
-        self.assertEqual(sorted(listed), sorted(command.name for command in self.bot.commands))
-        for name in listed:
-            help_text = self.bot.get_command(name).help or ""
-            self.assertTrue(help_text, name)
-            self.assertLessEqual(len(help_text), 100, name)
+        self.assertEqual(sorted(listed), sorted(command.name for command in self.bot.commands if command.name != "admin"))
+        for command in self.bot.walk_commands():
+            self.assertTrue(command.help, command.name)
+            self.assertLessEqual(len(command.help), 100, command.name)
 
     async def test_forget_command_path_clears_archive(self) -> None:
         await self.bot.archive.add([row(1, ZENOBI, 1, "a"), row(2, KLAKSON, 2, "b")])

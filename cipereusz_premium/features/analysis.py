@@ -40,15 +40,12 @@ def _analysis_embed(result: analysis.Analysis) -> discord.Embed:
 
 class AnalysisMixin:
     def _register_analysis_commands(self) -> None:
-        @self.bridge_command(name="analiza")
+        @self.admin_command(name="analiza", server_only=True)
         @bridge.bridge_option("pytanie", str, required=False, default="", description="pytanie o czat, np. o ktorej najwiecej piszemy")
         @bridge.bridge_option("pokaz", int, required=False, default=0, description="numer nocnej analizy do wrzucenia na kanal")
         @bridge.bridge_option("teraz", bool, required=False, default=False, description="od razu wymysl i policz nocne pytania")
         async def analiza(ctx: bridge.BridgeContext, pytanie: str = "", pokaz: int = 0, teraz: bool = False) -> None:
-            """(admin) liczy odpowiedz na pytanie o czat z archiwum; bez pytania: analizy z nocy"""
-            if ctx.author.id != self.config.admin_user_id or ctx.guild is None:
-                await ctx.respond("nie dla ciebie", ephemeral=True)
-                return
+            """liczy odpowiedz na pytanie o czat z archiwum; bez pytania: analizy z nocy"""
             if not self.archive.is_open:
                 await ctx.respond("archiwum jest wyłączone (ARCHIVE_ENABLED=0)", ephemeral=True)
                 return
@@ -72,7 +69,7 @@ class AnalysisMixin:
                     await ctx.respond(_BUSY_REPLY, ephemeral=True)
                     return
                 await ctx.respond(
-                    f"nowych analiz: {added}; lista: /analiza" if added is not None
+                    f"nowych analiz: {added}; lista: /admin analiza" if added is not None
                     else f"za mało archiwum (trzeba {_ANALYSES_MIN_MESSAGES} wiadomości) albo kolejka pełna ({_ANALYSES_MAX})",
                     ephemeral=True,
                 )
@@ -89,19 +86,16 @@ class AnalysisMixin:
                 return
             lines = [f"**{index}.** {item.question}\n-# {truncate_words(item.summary, 150)}" for index, item in enumerate(queued, 1)]
             await ctx.respond(
-                "\n".join(lines)[:1900] + "\n\n/analiza pokaz:<numer> wrzuca na kanał" if lines
-                else "nocnych analiz jeszcze nie ma; zapytaj sam: /analiza pytanie:...",
+                "\n".join(lines)[:1900] + "\n\n/admin analiza pokaz:<numer> wrzuca na kanał" if lines
+                else "nocnych analiz jeszcze nie ma; zapytaj sam: /admin analiza pytanie:...",
                 ephemeral=True,
             )
 
-        @self.bridge_command(name="sql")
+        @self.admin_command(name="sql", server_only=True)
         @bridge.bridge_option("zapytanie", str, description="SELECT ... FROM wiadomosci ...")
         async def sql(ctx: bridge.BridgeContext, *, zapytanie: str) -> None:
-            """(admin) liczy wlasne zapytanie SQL na archiwum, bez modelu; kolumny: /sql pomoc"""
-            if ctx.author.id != self.config.admin_user_id or ctx.guild is None:
-                await ctx.respond("nie dla ciebie", ephemeral=True)
-                return
-            if await self._needs_slash(ctx, "sql"):
+            """liczy wlasne zapytanie SQL na archiwum, bez modelu; kolumny: /admin sql pomoc"""
+            if await self._needs_slash(ctx, "admin sql"):
                 return
             if not self.archive.is_open:
                 await ctx.respond("archiwum jest wyłączone (ARCHIVE_ENABLED=0)", ephemeral=True)
@@ -201,7 +195,7 @@ class AnalysisMixin:
         )
 
     async def _night_analyses(self, guild: discord.Guild) -> int | None:
-        """Model wymysla pytania o czat i liczy je; wyniki czekaja w /analiza. None, gdy nie ma czego liczyc.
+        """Model wymysla pytania o czat i liczy je; wyniki czekaja w /admin analiza. None, gdy nie ma czego liczyc.
 
         Gdy modele leza i nic nie powstalo, rzuca _NO_MODEL.
         """

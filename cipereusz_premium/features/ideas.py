@@ -29,7 +29,7 @@ from .common import _BUSY_REPLY, _NO_MODEL, _get_local_tz, _now, _now_local
 
 log = logging.getLogger(__name__)
 
-# tyle nieprzejrzanych pomyslow, gdy powstaja bez przerwy; /pomysly odhacz wszystko robi miejsce
+# tyle nieprzejrzanych pomyslow, gdy powstaja bez przerwy; /admin pomysly odhacz wszystko robi miejsce
 _IDEAS_NON_STOP_MAX = 100
 # tyle ostatnich par dane/obliczenie bot pamieta, zeby ich nie powtarzac
 _HISTORY_MAX = 200
@@ -39,14 +39,11 @@ _FACTS_DAYS = 30
 
 class IdeasMixin:
     def _register_ideas_commands(self) -> None:
-        @self.bridge_command(name="pomysly")
+        @self.admin_command(name="pomysly", server_only=True)
         @bridge.bridge_option("odhacz", str, required=False, default="", description="numer pomyslu albo: wszystko")
         async def pomysly(ctx: bridge.BridgeContext, odhacz: str = "") -> None:
-            """(admin) moduly, ktore bot chcialby miec"""
-            if ctx.author.id != self.config.admin_user_id or ctx.guild is None:
-                await ctx.respond("nie dla ciebie", ephemeral=True)
-                return
-            if await self._needs_slash(ctx, "pomysly"):
+            """moduly, ktore bot chcialby miec"""
+            if await self._needs_slash(ctx, "admin pomysly"):
                 return
             odhacz = odhacz.strip().lower()
             if not odhacz:
@@ -57,13 +54,10 @@ class IdeasMixin:
             else:
                 await ctx.respond("podaj numer pomysłu albo: wszystko", ephemeral=True)
 
-        @self.bridge_command(name="wymysl")
+        @self.admin_command(name="wymysl", server_only=True)
         async def wymysl(ctx: bridge.BridgeContext) -> None:
-            """(admin) od razu wymysla dziwne moduly: prawdziwe dane, obliczenie i efekt"""
-            if ctx.author.id != self.config.admin_user_id or ctx.guild is None:
-                await ctx.respond("nie dla ciebie", ephemeral=True)
-                return
-            if await self._needs_slash(ctx, "wymysl"):
+            """od razu wymysla dziwne moduly: prawdziwe dane, obliczenie i efekt"""
+            if await self._needs_slash(ctx, "admin wymysl"):
                 return
             await ctx.defer(ephemeral=True)
             try:
@@ -132,7 +126,7 @@ class IdeasMixin:
                 IDEAS_PROMPT, request, _IDEAS_MAX_TOKENS, patient=True, background=background, cloud=not background
             )
             await self.memory.set_setting(key, json.dumps([*history, *pairs][-_HISTORY_MAX:]))
-            fresh = drop_repeats(parse_ideas(script), [*known, *(command.name for command in self.commands)])
+            fresh = drop_repeats(parse_ideas(script), [*known, *(command.name for command in self.walk_commands())])
             return set(await self.memory.add_ideas(guild_id, fresh))
 
     def _abilities(self) -> str:
@@ -171,7 +165,7 @@ class IdeasMixin:
         return "\n".join(f"- {fact}" for fact in facts)
 
     async def _show_ideas(
-        self, ctx: Any, ideas: list[tuple[int, str, str, str]], empty: str = "brak pomysłów, wymyśl nowe przez /wymysl"
+        self, ctx: Any, ideas: list[tuple[int, str, str, str]], empty: str = "brak pomysłów, wymyśl nowe przez /admin wymysl"
     ) -> None:
         if not ideas:
             await ctx.respond(empty, ephemeral=True)
@@ -180,7 +174,7 @@ class IdeasMixin:
             discord.Embed(title=f"💡 {number}. {title} ({day})", description=body, color=discord.Color.gold())
             for number, day, title, body in ideas
         ]
-        embeds[-1].set_footer(text="przejrzane odhaczasz przez /pomysly <numer> albo /pomysly wszystko")
+        embeds[-1].set_footer(text="przejrzane odhaczasz przez /admin pomysly <numer> albo /admin pomysly wszystko")
         # discord przyjmuje najwyzej 6000 znakow na wiadomosc, a opis ma do 1800
         for start in range(0, len(embeds), 3):
             await ctx.respond(embeds=embeds[start:start + 3], ephemeral=True)

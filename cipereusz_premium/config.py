@@ -95,6 +95,8 @@ class BotConfig:
     rhythm_enabled: bool
     seismograph_enabled: bool
     reposts_enabled: bool
+    search_enabled: bool
+    search_dir: str
     prophecy_days: float
     scribe_enabled: bool
     night_llm_url: str
@@ -230,6 +232,9 @@ def load_config() -> BotConfig:
         rhythm_enabled=_env_bool("RHYTHM_ENABLED", True),
         seismograph_enabled=_env_bool("SEISMOGRAPH_ENABLED", True),
         reposts_enabled=_env_bool("REPOSTS_ENABLED", True),
+        search_enabled=_env_bool("SEARCH_ENABLED", True),
+        # model i indeks; wszystko tam da sie odtworzyc, wiec kopia zapasowa moze ten katalog pominac
+        search_dir=os.path.join(os.path.dirname(database_path) or ".", "szukanie"),
         prophecy_days=max(0.0, float(os.getenv("PROPHECY_DAYS", "7"))),
         scribe_enabled=_env_bool("SCRIBE_ENABLED", True),
         night_llm_url=os.getenv("NIGHT_LLM_URL", "").strip(),

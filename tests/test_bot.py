@@ -682,7 +682,7 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
     async def test_private_commands_answer_only_to_slash(self) -> None:
         admin = SimpleNamespace(id=self.bot.config.admin_user_id, display_name="Zenobi")
         self.bot.archive = SimpleNamespace(is_open=True, path="")
-        cases = {"eksport": {}, "pamiec": {}, "pomysly": {}, "wymysl": {}, "sql": {"zapytanie": "pomoc"}}
+        cases = {"admin eksport": {}, "pamiec": {}, "admin pomysly": {}, "admin wymysl": {}, "admin sql": {"zapytanie": "pomoc"}}
         for name, options in cases.items():
             with self.subTest(command=name):
                 ctx = SimpleNamespace(
@@ -869,15 +869,15 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx.responses[0].title, "teczka: Klakson")
         self.assertIn(f"**{entry.id}**", ctx.responses[0].description)
 
-        await self.bot.get_command("zapomnij").callback(ctx, str(entry.id), None)
-        await self.bot.get_command("zapomnij").callback(ctx, "wszystko", KLAKSON)
-        self.assertEqual(ctx.responses[1:], ["zapominac moze tylko admin bota"] * 2)
+        await self.bot.get_command("admin zapomnij").callback(ctx, str(entry.id), None)
+        await self.bot.get_command("admin zapomnij").callback(ctx, "wszystko", KLAKSON)
+        self.assertEqual(ctx.responses[1:], ["nie dla ciebie"] * 2)
         self.assertIsNotNone(await self.bot.memory.get_profile("20"))
 
         admin = SimpleNamespace(id=self.bot.config.admin_user_id, display_name="admin", bot=False)
         ctx = self._ctx(admin, channel)
-        await self.bot.get_command("zapomnij").callback(ctx, str(entry.id), None)
-        await self.bot.get_command("zapomnij").callback(ctx, "wszystko", KLAKSON)
+        await self.bot.get_command("admin zapomnij").callback(ctx, str(entry.id), None)
+        await self.bot.get_command("admin zapomnij").callback(ctx, "wszystko", KLAKSON)
         self.assertEqual(await self.bot.memory.user_lore(GUILD, ["20"]), [])
         self.assertIsNone(await self.bot.memory.get_profile("20"))
 
@@ -972,7 +972,7 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
 
     async def test_only_admin_changes_mode_and_it_is_remembered(self) -> None:
         self.addCleanup(force_mode, "auto")
-        command = self.bot.get_command("tryb")
+        command = self.bot.get_command("admin tryb")
         ctx = SimpleNamespace(author=SimpleNamespace(id=1), respond=mock.AsyncMock())
         await command.callback(ctx, "night")
         self.assertEqual(ctx.respond.await_args.args, ("nie dla ciebie",))
@@ -984,13 +984,15 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((forced_mode(), await self.bot.memory.get_setting("mode")), ("night", "night"))
         # kazdy moze podejrzec, nic nie zmieniajac
         ctx.author.id = 1
-        await command.callback(ctx, "")
+        await self.bot.get_command("tryb").callback(ctx)
         self.assertEqual(forced_mode(), "night")
 
         ctx.author.id = self.bot.config.admin_user_id
         await command.callback(ctx, "auto")
         self.assertIsNone(forced_mode())
-        option = next(c for c in self.bot.pending_application_commands if c.name == "tryb").options[0]
+        option = next(
+            c for c in self.bot._admin_group.slash_variant.subcommands if c.name == "tryb"
+        ).options[0]
         self.assertEqual([choice.value for choice in option.choices], ["auto", "santa", "day", "night"])
 
     async def test_module_ideas_come_from_memory_and_only_admin_reads_them(self) -> None:
@@ -998,7 +1000,7 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         ctx = SimpleNamespace(
             author=SimpleNamespace(id=1), guild=SimpleNamespace(id=GUILD), is_app=True, respond=mock.AsyncMock(), defer=mock.AsyncMock()
         )
-        invent, review = self.bot.get_command("wymysl").callback, self.bot.get_command("pomysly").callback
+        invent, review = self.bot.get_command("admin wymysl").callback, self.bot.get_command("admin pomysly").callback
         await invent(ctx)
         await review(ctx, "")
         self.assertEqual([call.args for call in ctx.respond.await_args_list], [("nie dla ciebie",)] * 2)
@@ -1101,7 +1103,7 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
                     author=admin, is_app=True, attachment_size_limit=limit,
                     defer=mock.AsyncMock(), respond=mock.AsyncMock(),
                 )
-                await self.bot.get_command("eksport").callback(ctx)
+                await self.bot.get_command("admin eksport").callback(ctx)
                 ctx.respond.assert_awaited_once()
                 self.assertEqual("file" in ctx.respond.call_args.kwargs, sent)
                 if sent:

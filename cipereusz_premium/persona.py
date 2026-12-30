@@ -63,7 +63,7 @@ STARY CIPEREUSZ (na serwerze "CIPEK OG"), twój poprzednik. To osobny bot, nie t
 """.strip()
 
 _last_mode: str | None = None
-# tryb ustawiony przez admina w /tryb; None = wedlug harmonogramu
+# tryb ustawiony przez admina w /admin tryb; None = wedlug harmonogramu
 _forced_mode: str | None = None
 
 BASE_PERSONA_DAY = """

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import random
 import sys
 import time
@@ -14,7 +15,7 @@ import discord
 from discord.ext import bridge, commands, tasks
 from dotenv import load_dotenv
 
-from . import anomaly, seismo, words
+from . import anomaly, life, parallel, seismo, words
 from .archive import Archive
 from .config import BotConfig, load_config
 from .gallery import Gallery
@@ -24,6 +25,7 @@ from .logging_setup import setup_logging
 from .memory import MemoryStore, MessageRecord
 from .night import NightModel
 from .persona import force_mode
+from .search import Embedder, SearchIndex
 from .stt import SpeechToText, addresses_bot, tells_to_leave
 from .text import ChatTurn, worth_learning
 from .tools import create_default_tools
@@ -31,6 +33,7 @@ from .tts import TextToSpeech
 from .voice import VoiceSession
 from .voicelog import VoiceLog
 from .features.common import _now, _now_local
+from .features.admin import AdminMixin
 from .features.analysis import AnalysisMixin
 from .features.anomaly import AnomalyMixin
 from .features.archive import ArchiveMixin
@@ -46,8 +49,11 @@ from .features.evolution import EvolutionMixin
 from .features.ideas import IdeasMixin
 from .features.images import ImagesMixin
 from .features.journeys import JourneysMixin
+from .features.language import LanguageMixin
+from .features.life import LifeMixin
 from .features.memes import MemesMixin
 from .features.memory import MemoryMixin
+from .features.parallel import ParallelMixin
 from .features.pings import PingsMixin
 from .features.prophecy import ProphecyMixin
 from .features.radio import RadioMixin
@@ -57,6 +63,7 @@ from .features.reposts import RepostsMixin
 from .features.rhythm import RhythmMixin
 from .features.science import ScienceMixin
 from .features.seance import SeanceMixin
+from .features.search import SearchMixin
 from .features.seismo import SeismoMixin
 from .features.slang import SlangMixin
 from .features.stats import StatsMixin
@@ -74,6 +81,7 @@ _START_RETRY_SECONDS = 60
 
 
 class CipekBot(
+    AdminMixin,
     ChatMixin,
     CharacterMixin,
     MemoryMixin,
@@ -87,6 +95,7 @@ class CipekBot(
     SlangMixin,
     ProphecyMixin,
     SeanceMixin,
+    SearchMixin,
     RhythmMixin,
     ScienceMixin,
     SeismoMixin,
@@ -99,9 +108,12 @@ class CipekBot(
     JourneysMixin,
     AnalysisMixin,
     ImagesMixin,
+    LanguageMixin,
     MemesMixin,
     AnomalyMixin,
     EvolutionMixin,
+    LifeMixin,
+    ParallelMixin,
     PingsMixin,
     RemindersMixin,
     ReportMixin,
@@ -184,6 +196,10 @@ class CipekBot(
         self._character_lock = asyncio.Lock()
         # trwajaca rozmowa na kanale i wersja charakteru, ktora ja prowadzi
         self._talks: dict[int, Talk] = {}
+        self._language_lock = asyncio.Lock()
+        # swiaty z wlaczonym zyciem w kanalach, wczytane z bazy: gildia -> swiat
+        self._worlds: dict[int, life.World] = {}
+        self._life_lock = asyncio.Lock()
         # jeden obrazek naraz, zeby seria komend nie zajela calego procesora
         self._wreck_lock = asyncio.Lock()
         self._wreck_next: dict[int, float] = {}
@@ -193,6 +209,10 @@ class CipekBot(
         self._radio_on: set[int] = set()
         self._radio_next: dict[int, float] = {}
         self.archive = Archive(config.archive_path)
+        self.search_index = SearchIndex(os.path.join(config.search_dir, "indeks.sqlite3"))
+        self.embedder = Embedder(config.search_dir)
+        # gildia -> ile fragmentow rozmow czeka jeszcze na indeks
+        self._search_left: dict[int, int] = {}
         self.voicelog = VoiceLog(config.voice_log_path)
         self._voicelog_lock = asyncio.Lock()
         self._voicelog_online = True
@@ -206,6 +226,9 @@ class CipekBot(
         self._last_channel: dict[int, int] = {}
         # slowa archiwum liczone raz na jakis czas: gildia -> (kiedy, korpus)
         self._corpus: dict[int, tuple[float, words.Corpus]] = {}
+        # wyuczony rownolegly serwer: gildia -> (kanaly, dzien, wynik)
+        self._parallel: dict[int, tuple[frozenset[int], int, parallel.Study]] = {}
+        self._parallel_lock = asyncio.Lock()
         self._initialized = False
         self._init_lock = asyncio.Lock()
         self._register_commands()
@@ -220,6 +243,8 @@ class CipekBot(
         return True
 
     def _register_commands(self) -> None:
+        # pierwsza, bo reszta dopisuje sie do grupy przez self.admin_command
+        self._register_admin_group()
         self._register_memory_commands()
         self._register_voice_commands()
         self._register_voicelog_commands()
@@ -231,6 +256,7 @@ class CipekBot(
         self._register_slang_commands()
         self._register_prophecy_commands()
         self._register_seance_commands()
+        self._register_search_commands()
         self._register_rhythm_commands()
         self._register_science_commands()
         self._register_seismo_commands()
@@ -241,11 +267,14 @@ class CipekBot(
         self._register_symbiosis_commands()
         self._register_chain_commands()
         self._register_journeys_commands()
+        self._register_parallel_commands()
         self._register_analysis_commands()
         self._register_memes_commands()
         self._register_anomaly_commands()
         self._register_evolution_commands()
         self._register_character_commands()
+        self._register_language_commands()
+        self._register_life_commands()
         self._register_wreck_commands()
         self._register_report_commands()
         self._register_reposts_commands()
@@ -265,7 +294,7 @@ class CipekBot(
                 await self._start_up()
 
     @staticmethod
-    async def _open_store(store: MemoryStore | Archive | VoiceLog) -> None:
+    async def _open_store(store: MemoryStore | Archive | VoiceLog | SearchIndex) -> None:
         if store.is_open:
             return
         try:
@@ -287,10 +316,12 @@ class CipekBot(
             await self.gallery.open()
             start(self.describe_images)
             start(self.evolution_watchdog)
+            start(self.language_watchdog)
 
         start(self.idle_watchdog)
         start(self.random_ping_watchdog)
         start(self.reminders_watchdog)
+        start(self.life_watchdog)
         if self.config.voice_enabled and self.config.haunt_enabled:
             start(self.haunt_watchdog)
         if self.config.ideas_enabled:
@@ -304,6 +335,9 @@ class CipekBot(
             start(self.double_watchdog)
             if self.config.seismograph_enabled:
                 start(self.seismo_watchdog)
+            if self.config.search_enabled:
+                await self._open_store(self.search_index)
+                start(self.search_watchdog)
 
         self.add_view(WreckView(self, store=True))
         # przed synchronizacja: jej blad nie zatrzymuje bota, a ponawianie dobijaloby limity discorda
@@ -314,14 +348,17 @@ class CipekBot(
         self.idle_watchdog.cancel()
         self.random_ping_watchdog.cancel()
         self.reminders_watchdog.cancel()
+        self.life_watchdog.cancel()
         self.haunt_watchdog.cancel()
         self.ideas_watchdog.cancel()
         self.archive_watchdog.cancel()
         self.voicelog_watchdog.cancel()
         self.seismo_watchdog.cancel()
         self.double_watchdog.cancel()
+        self.search_watchdog.cancel()
         self.describe_images.cancel()
         self.evolution_watchdog.cancel()
+        self.language_watchdog.cancel()
         for task in self._archive_tasks:
             task.cancel()
 
@@ -334,6 +371,7 @@ class CipekBot(
 
         await self.memory.close()
         await self.archive.close()
+        await self.search_index.close()
         await self.voicelog.close()
         if self.llm.night is not None:
             await self.llm.night.client.close()
@@ -394,6 +432,7 @@ class CipekBot(
             self.recent_messages[guild_id].append(record)
             await self._archive_live(message)
             await self._check_repost(message)
+            self._feed_life(message)
             queued = worth_learning(record.content)
             if queued and self.memory.is_open:
                 try:

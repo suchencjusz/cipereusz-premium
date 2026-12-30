@@ -110,7 +110,7 @@ class EvolutionMixin:
             if len(creatures) < evolution.POPULATION:
                 return (
                     f"za mało obrazków: z archiwum mogę tu pokazać {len(creatures)}, "
-                    f"a potrzebuję {evolution.POPULATION}. stare dociąga admin przez /zbierzobrazki"
+                    f"a potrzebuję {evolution.POPULATION}. stare dociąga admin przez /admin zbierzobrazki"
                 )
             await self._post_generation(channel, _Game(channel.id, 0, 1, 0, creatures))
         return "poszło, głosujcie reakcjami"

@@ -60,7 +60,7 @@ class CosmosMixin:
         if sky is None:
             return {"content": (
                 f"za mało historii: potrzebuję co najmniej {cosmos.MIN_DAYS} dni archiwum, w których ktoś tu pisał. "
-                "starsze wiadomości dociąga admin przez /pobierz"
+                "starsze wiadomości dociąga admin przez /admin pobierz"
             )}
         # osobny proces nie jest potrzebny: watek oddaje bota co chwile, a gif powstaje kilka sekund
         image = await asyncio.to_thread(cosmos.render, sky)

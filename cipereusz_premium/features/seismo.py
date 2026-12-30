@@ -22,7 +22,7 @@ log = logging.getLogger(__name__)
 _QUAKES_TTL = 1800
 _TOO_LITTLE = (
     f"za mało historii: potrzebuję co najmniej {seismo.MIN_DAYS} dni archiwum, w których coś się działo. "
-    "starsze wiadomości dociąga admin przez /pobierz"
+    "starsze wiadomości dociąga admin przez /admin pobierz"
 )
 
 

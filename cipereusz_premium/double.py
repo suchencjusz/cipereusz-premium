@@ -179,7 +179,7 @@ def play(
             entry = Entry(number, now, made)
         elif actual is None:
             continue
-        # dzien bez wiadomosci czeka: moze to bot spal, a wiadomosci dociagnie /pobierz
+        # dzien bez wiadomosci czeka: moze to bot spal, a wiadomosci dociagnie /admin pobierz
         changed.append(Entry(number, entry.made, entry.forecast, settle(entry.forecast, actual) if actual else None))
     return changed
 

@@ -208,7 +208,7 @@ class TestBotNight(unittest.IsolatedAsyncioTestCase):
     async def test_thoughts_command_is_private(self) -> None:
         async def ask(author: int, **extra) -> dict:
             ctx = SimpleNamespace(author=SimpleNamespace(id=author), is_app=True, respond=mock.AsyncMock())
-            await self.bot.get_command("mysli").callback(ctx, **extra)
+            await self.bot.get_command("admin mysli").callback(ctx, **extra)
             return {"text": ctx.respond.await_args.args, **ctx.respond.await_args.kwargs}
 
         admin = self.bot.config.admin_user_id

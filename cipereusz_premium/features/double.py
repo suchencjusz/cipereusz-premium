@@ -107,7 +107,7 @@ class DoubleMixin:
         if not entries:
             return [self._double_embed(
                 f"za mało historii: potrzebuję co najmniej {double.MIN_DAYS} dni z wiadomościami. "
-                "starsze dociąga admin przez /pobierz"
+                "starsze dociąga admin przez /admin pobierz"
             )]
         names = await self.archive.author_names(guild_id)
         settled = [entry for entry in reversed(entries) if entry.truth is not None]

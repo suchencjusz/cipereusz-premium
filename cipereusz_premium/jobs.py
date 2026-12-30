@@ -1,4 +1,4 @@
-"""Co bot robi w tle: zadania w toku i ostatnio skonczone, do komendy /status."""
+"""Co bot robi w tle: zadania w toku i ostatnio skonczone, do komendy /admin status."""
 
 from __future__ import annotations
 
@@ -49,7 +49,7 @@ class Jobs:
 
 
 def tracked(name: str) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
-    """Dekorator metody bota: zadanie widac w /status, dopoki trwa."""
+    """Dekorator metody bota: zadanie widac w /admin status, dopoki trwa."""
     def decorator(func: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
         @functools.wraps(func)
         async def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:

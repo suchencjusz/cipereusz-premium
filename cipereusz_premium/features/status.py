@@ -34,12 +34,9 @@ _HELP_GROUPS = (
     ("rozmowa i pamięć", ("pomoc", "pamiec", "tryb", "raport", "radio", "sponsor")),
     ("słowa i osoby", ("kod", "slownik", "epidemia", "symbioza", "wzor", "cmentarz", "gramatyka")),
     ("archiwum", ("duch", "rytm", "cisza", "detonator", "sejsmograf", "kosmos", "sobowtor", "bylo", "wedrowki")),
-    ("stan bota", ("status", "mysli", "api")),
+    ("stan bota", ("api",)),
     ("głosowy", ("glosowy", "echo", "dolacz", "wyjdz")),
     ("obrazki", ("masakra", "dziwadlo", "anomalia", "ewolucja")),
-    ("admin", (
-        "pobierz", "analiza", "sql", "noc", "zapomnij", "uczsie", "zbierzobrazki", "nawiedz", "pomysly", "wymysl", "teczka", "dbtest", "eksport",
-    )),
 )
 _HELP_ABOUT = (
     "cipereusz premium, dla znajomych cipek: bot, który siedzi na serwerze jak jeszcze jeden kumpel, "
@@ -76,32 +73,29 @@ class StatusMixin:
                 for name in names:
                     command = self.get_command(name)
                     about = (command.help or "") if command is not None else ""
-                    if group == "admin":
-                        about = about.removeprefix("(admin) ")
                     lines.append(f"**/{name}** {about}".strip())
                 embed.add_field(name=group, value="\n".join(lines)[:1024], inline=False)
+            embed.add_field(
+                name="tylko dla admina bota",
+                value=f"**/admin** {', '.join(command.name for command in self._admin_commands())}"[:1024],
+                inline=False,
+            )
             embed.set_footer(text="dziala tez z prefiksem !")
             await ctx.respond(embed=embed)
 
-        @self.bridge_command(name="status")
+        @self.admin_command(name="status")
         async def status(ctx: bridge.BridgeContext) -> None:
-            """(admin) co bot robi teraz w tle, co ma w planie i w kolejkach; widzisz to tylko ty"""
-            if ctx.author.id != self.config.admin_user_id:
-                await ctx.respond("nie dla ciebie", ephemeral=True)
-                return
-            if await self._needs_slash(ctx, "status"):
+            """co bot robi teraz w tle, co ma w planie i w kolejkach; widzisz to tylko ty"""
+            if await self._needs_slash(ctx, "admin status"):
                 return
             await ctx.defer(ephemeral=True)
             await ctx.respond(embed=await self._status_embed(ctx.guild), ephemeral=True)
 
-        @self.bridge_command(name="mysli")
+        @self.admin_command(name="mysli")
         @bridge.bridge_option("numer", int, required=False, default=1, description="1 = ostatnia, 2 = przedostatnia...")
         async def mysli(ctx: bridge.BridgeContext, numer: int = 1) -> None:
-            """(admin) co nocny model kminil, zanim odpowiedzial; widzisz to tylko ty"""
-            if ctx.author.id != self.config.admin_user_id:
-                await ctx.respond("nie dla ciebie", ephemeral=True)
-                return
-            if await self._needs_slash(ctx, "mysli"):
+            """co nocny model kminil, zanim odpowiedzial; widzisz to tylko ty"""
+            if await self._needs_slash(ctx, "admin mysli"):
                 return
             night = self.llm.night
             if night is None or not night.think:
@@ -148,39 +142,24 @@ class StatusMixin:
             await ctx.respond(embed=embed)
 
         @self.bridge_command(name="tryb", aliases=["persona", "mode"])
-        @bridge.bridge_option(
-            "nowy", str, required=False, default="", choices=list(MODES), description="(admin) ustaw tryb; auto = harmonogram"
-        )
-        async def tryb(ctx: bridge.BridgeContext, nowy: str = "") -> None:
-            """pokazuje tryb, a admin moze go zmienic"""
-            if nowy:
-                if ctx.author.id != self.config.admin_user_id:
-                    await ctx.respond("nie dla ciebie", ephemeral=True)
-                    return
-                if nowy == "santa" and not is_xmas():
-                    await ctx.respond("mikołaj wraca dopiero na święta", ephemeral=True)
-                    return
-                force_mode(nowy)
-                await self.memory.set_setting("mode", nowy)
+        async def tryb(ctx: bridge.BridgeContext) -> None:
+            """pokazuje, jaki charakter bot ma teraz i kiedy go zmienia"""
+            await ctx.respond(embed=self._mode_embed())
 
-            mode, now_warsaw = get_persona_status()
-            embed = discord.Embed(title="tryb", color=discord.Color.dark_teal())
-            source = "ustawiony przez admina" if forced_mode() else "auto"
-            embed.add_field(name="persona", value=f"{mode} ({source})", inline=True)
-            embed.add_field(name="czas", value=f"{now_warsaw.strftime('%H:%M')} ({TIMEZONE})", inline=True)
-            embed.add_field(
-                name="harmonogram",
-                value="do konca 25 grudnia co pol godziny losowanie: santa, day albo night" if is_xmas() else f"noc: {NIGHT_START_HOUR:02d}:00-{NIGHT_END_HOUR - 1:02d}:59 | dzien: {NIGHT_END_HOUR:02d}:00-{NIGHT_START_HOUR - 1:02d}:59",
-                inline=False,
-            )
-            await ctx.respond(embed=embed)
-
-        @self.bridge_command(name="noc")
-        async def noc(ctx: bridge.BridgeContext) -> None:
-            """(admin) stan nocnego serwera i probne zapytanie z pomiarem predkosci"""
-            if ctx.author.id != self.config.admin_user_id:
-                await ctx.respond("nie dla ciebie", ephemeral=True)
+        @self.admin_command(name="tryb", aliases=["persona", "mode"])
+        @bridge.bridge_option("nowy", str, choices=list(MODES), description="auto = harmonogram")
+        async def ustaw_tryb(ctx: bridge.BridgeContext, nowy: str) -> None:
+            """ustawia tryb: day, night, santa albo auto"""
+            if nowy == "santa" and not is_xmas():
+                await ctx.respond("mikołaj wraca dopiero na święta", ephemeral=True)
                 return
+            force_mode(nowy)
+            await self.memory.set_setting("mode", nowy)
+            await ctx.respond(embed=self._mode_embed())
+
+        @self.admin_command(name="noc")
+        async def noc(ctx: bridge.BridgeContext) -> None:
+            """stan nocnego serwera i probne zapytanie z pomiarem predkosci"""
             night = self.llm.night
             if night is None:
                 await ctx.respond("nocny serwer wyłączony: ustaw NIGHT_LLM_URL i NIGHT_LLM_MODEL", ephemeral=True)
@@ -203,13 +182,10 @@ class StatusMixin:
                 ephemeral=True,
             )
 
-        @self.bridge_command(name="eksport", aliases=["export", "backup"])
+        @self.admin_command(name="eksport", aliases=["export", "backup"])
         async def eksport(ctx: bridge.BridgeContext) -> None:
-            """(admin) kopia zapasowa bazy w pliku zip"""
-            if ctx.author.id != self.config.admin_user_id:
-                await ctx.respond("nie dla ciebie", ephemeral=True)
-                return
-            if await self._needs_slash(ctx, "eksport"):
+            """kopia zapasowa bazy w pliku zip"""
+            if await self._needs_slash(ctx, "admin eksport"):
                 return
 
             await ctx.defer(ephemeral=True)
@@ -242,6 +218,20 @@ class StatusMixin:
                     os.remove(zip_path)
                 except OSError:
                     pass
+
+    @staticmethod
+    def _mode_embed() -> discord.Embed:
+        mode, now_warsaw = get_persona_status()
+        embed = discord.Embed(title="tryb", color=discord.Color.dark_teal())
+        source = "ustawiony przez admina" if forced_mode() else "auto"
+        embed.add_field(name="persona", value=f"{mode} ({source})", inline=True)
+        embed.add_field(name="czas", value=f"{now_warsaw.strftime('%H:%M')} ({TIMEZONE})", inline=True)
+        embed.add_field(
+            name="harmonogram",
+            value="do konca 25 grudnia co pol godziny losowanie: santa, day albo night" if is_xmas() else f"noc: {NIGHT_START_HOUR:02d}:00-{NIGHT_END_HOUR - 1:02d}:59 | dzien: {NIGHT_END_HOUR:02d}:00-{NIGHT_START_HOUR - 1:02d}:59",
+            inline=False,
+        )
+        return embed
 
     async def _build_export_zip(self) -> str:
         """Pakuje do jednego zip-a: bezpieczna kopie bazy danych, wszystkie
@@ -353,7 +343,7 @@ class StatusMixin:
         lines = []
         if self.config.ideas_enabled:
             if night is None:
-                when = "tylko przez /wymysl, w tle potrzebny jest nocny serwer"
+                when = "tylko przez /admin wymysl, w tle potrzebny jest nocny serwer"
             else:
                 when = "co kwadrans" if night.always() else await tonight(f"ideas:{guild.id}")
             lines.append(f"pomysły na moduły: {when}")

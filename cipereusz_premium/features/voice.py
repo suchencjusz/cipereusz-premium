@@ -79,12 +79,9 @@ class VoiceMixin:
             left = await self._leave_voice(ctx.guild.id)
             await ctx.respond(_BYE if left else "nie jestem na zadnym kanale")
 
-        @self.bridge_command(name="nawiedz")
+        @self.admin_command(name="nawiedz", server_only=True)
         async def nawiedz(ctx: bridge.BridgeContext) -> None:
-            """(admin) nawiedza kanal glosowy od razu"""
-            if ctx.author.id != self.config.admin_user_id or ctx.guild is None:
-                await ctx.respond("nie dla ciebie", ephemeral=True)
-                return
+            """nawiedza kanal glosowy od razu"""
             await ctx.defer(ephemeral=True)
             await ctx.respond(await self._haunt(ctx.guild, min_people=1) or "zrobione, ja nic nie wiem", ephemeral=True)
 

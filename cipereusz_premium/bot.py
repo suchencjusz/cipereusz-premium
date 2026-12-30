@@ -31,6 +31,7 @@ from .tts import TextToSpeech
 from .voice import VoiceSession
 from .voicelog import VoiceLog
 from .features.common import _now, _now_local
+from .features.admin import AdminMixin
 from .features.analysis import AnalysisMixin
 from .features.anomaly import AnomalyMixin
 from .features.archive import ArchiveMixin
@@ -71,6 +72,7 @@ _START_RETRY_SECONDS = 60
 
 
 class CipekBot(
+    AdminMixin,
     ChatMixin,
     MemoryMixin,
     VoiceMixin,
@@ -210,6 +212,8 @@ class CipekBot(
         return True
 
     def _register_commands(self) -> None:
+        # pierwsza, bo reszta dopisuje sie do grupy przez self.admin_command
+        self._register_admin_group()
         self._register_memory_commands()
         self._register_voice_commands()
         self._register_voicelog_commands()

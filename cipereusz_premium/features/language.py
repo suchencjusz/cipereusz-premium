@@ -197,7 +197,7 @@ class LanguageMixin:
                 if len(features) < language.MIN_PICTURES:
                     return {"content": (
                         f"za mało obrazków w archiwum: mam {len(features)}, a potrzebuję {language.MIN_PICTURES}. "
-                        "stare dociąga admin przez /zbierzobrazki"
+                        "stare dociąga admin przez /admin zbierzobrazki"
                     )}
                 # pierwsza lekcja od razu, kolejne w nocy
                 spoken = await self._language_lesson(guild_id, None, features)

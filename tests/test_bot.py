@@ -1103,7 +1103,7 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
                     author=admin, is_app=True, attachment_size_limit=limit,
                     defer=mock.AsyncMock(), respond=mock.AsyncMock(),
                 )
-                await self.bot.get_command("eksport").callback(ctx)
+                await self.bot.get_command("admin eksport").callback(ctx)
                 ctx.respond.assert_awaited_once()
                 self.assertEqual("file" in ctx.respond.call_args.kwargs, sent)
                 if sent:

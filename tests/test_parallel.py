@@ -216,7 +216,7 @@ class TestBotParallel(unittest.IsolatedAsyncioTestCase):
         await self.fill()
         await self.bot._parallel_reply(GUILD, self.channel)
         ctx = mock.Mock(respond=mock.AsyncMock(), author=SimpleNamespace(id=9))
-        await self.bot.get_command("zapomnij").callback(ctx, "wszystko", SimpleNamespace(id=BARTEK, display_name="Bartek"))
+        await self.bot.get_command("admin zapomnij").callback(ctx, "wszystko", SimpleNamespace(id=BARTEK, display_name="Bartek"))
         self.assertIn("nie ma kopii", (await self.bot._parallel_reply(GUILD, self.channel, (BARTEK, "Bartek")))["content"])
 
     async def test_empty_archive(self) -> None:

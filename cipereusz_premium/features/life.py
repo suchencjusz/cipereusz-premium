@@ -25,14 +25,11 @@ _NEEDED = {
 
 class LifeMixin:
     def _register_life_commands(self) -> None:
-        @self.bridge_command(name="zycie")
+        @self.admin_command(name="zycie", server_only=True)
         @bridge.bridge_option("kanal", discord.TextChannel, required=False, default=None, description="osobny kanal na akwarium")
         @bridge.bridge_option("wylacz", bool, required=False, default=False, description="zatrzymaj i skasuj wiadomosc")
         async def zycie(ctx: bridge.BridgeContext, kanal: discord.TextChannel = None, wylacz: bool = False) -> None:
-            """(admin) organizmy jedzace wiadomosci: ustawia kanal, na ktorym zyja, albo wylacza"""
-            if ctx.author.id != self.config.admin_user_id or ctx.guild is None:
-                await ctx.respond("nie dla ciebie", ephemeral=True)
-                return
+            """organizmy jedzace wiadomosci: ustawia kanal, na ktorym zyja, albo wylacza"""
             await ctx.defer(ephemeral=True)
             await ctx.respond(await self._set_life(ctx.guild, kanal, wylacz), ephemeral=True)
 
@@ -50,8 +47,8 @@ class LifeMixin:
                 return "wyłączone, wiadomość skasowana. organizmy są zamrożone i ożyją po ponownym ustawieniu kanału"
             if channel is None:
                 if world is None:
-                    return "życie w kanałach jest wyłączone. włączysz je, podając kanał: /zycie kanal"
-                return f"organizmy żyją na <#{world.channel_id}>. inny kanał: /zycie kanal, koniec: /zycie wylacz"
+                    return "życie w kanałach jest wyłączone. włączysz je, podając kanał: /admin zycie kanal"
+                return f"organizmy żyją na <#{world.channel_id}>. inny kanał: /admin zycie kanal, koniec: /admin zycie wylacz"
             mine = channel.permissions_for(guild.me)
             missing = [name for permission, name in _NEEDED.items() if not getattr(mine, permission)]
             if missing:

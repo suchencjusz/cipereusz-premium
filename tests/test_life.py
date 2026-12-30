@@ -177,6 +177,7 @@ class TestBotLife(unittest.IsolatedAsyncioTestCase):
         self.assertIn("gotowe", await self.bot._set_life(self.guild, self.first))
         message = next(iter(self.first.messages.values()))
         self.assertEqual(message.kwargs["file"].filename, "zycie.png")
+        self.assertEqual(message.kwargs["embed"].image.url, "attachment://zycie.png")
         # zaraz po restarcie tura sie nie powtarza
         await self.bot._life_step(self.guild)
         message.edit.assert_not_awaited()
@@ -224,7 +225,7 @@ class TestBotLife(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.bot._worlds[GUILD]._fresh_pairs, 4)
 
     async def test_command_is_only_for_admin(self) -> None:
-        command = self.bot.get_command("zycie").callback
+        command = self.bot.get_command("admin zycie").callback
         for author, answer in ((KLAKSON, "nie dla ciebie"), (ZENOBI, "gotowe")):
             ctx = mock.Mock(author=author, guild=self.guild, respond=mock.AsyncMock(), defer=mock.AsyncMock())
             await command(ctx, self.first)

@@ -36,7 +36,7 @@ _HELP_GROUPS = (
     ("archiwum", ("duch", "rytm", "cisza", "detonator", "sejsmograf", "kosmos", "sobowtor", "bylo", "wedrowki")),
     ("stan bota", ("status", "mysli", "api")),
     ("głosowy", ("glosowy", "echo", "dolacz", "wyjdz")),
-    ("obrazki", ("masakra", "dziwadlo", "anomalia", "ewolucja")),
+    ("obrazki", ("masakra", "dziwadlo", "anomalia", "ewolucja", "jezyk")),
     ("admin", (
         "pobierz", "analiza", "sql", "noc", "zapomnij", "uczsie", "zbierzobrazki", "nawiedz", "pomysly", "wymysl", "teczka", "dbtest", "eksport",
     )),
@@ -341,6 +341,7 @@ class StatusMixin:
             ("sobowtór", self.double_watchdog, config.archive_enabled),
             ("opisy obrazków", self.describe_images, config.memes_enabled),
             ("ewolucja obrazków", self.evolution_watchdog, config.memes_enabled),
+            ("własny język", self.language_watchdog, config.memes_enabled),
         ]
 
     async def _status_plan(self, guild: discord.Guild) -> list[str]:

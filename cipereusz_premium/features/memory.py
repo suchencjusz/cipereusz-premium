@@ -71,6 +71,7 @@ class MemoryMixin:
                 pictures = await self.gallery.forget_user(str(kto.id)) if self.gallery.is_open else 0
                 if self.gallery.is_open:
                     await self._forget_in_evolution()
+                    await self._forget_in_language(kto.id)
                 archived = await self.archive.forget_user(kto.id) if self.archive.is_open else 0
                 visits = await self.voicelog.forget_user(kto.id) if self.voicelog.is_open else 0
                 message = (

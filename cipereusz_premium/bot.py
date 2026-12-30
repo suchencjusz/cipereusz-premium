@@ -53,6 +53,7 @@ from .features.report import ReportMixin
 from .features.reminders import RemindersMixin
 from .features.reposts import RepostsMixin
 from .features.rhythm import RhythmMixin
+from .features.science import ScienceMixin
 from .features.seance import SeanceMixin
 from .features.seismo import SeismoMixin
 from .features.slang import SlangMixin
@@ -83,6 +84,7 @@ class CipekBot(
     ProphecyMixin,
     SeanceMixin,
     RhythmMixin,
+    ScienceMixin,
     SeismoMixin,
     EchoMixin,
     CosmosMixin,
@@ -221,6 +223,7 @@ class CipekBot(
         self._register_prophecy_commands()
         self._register_seance_commands()
         self._register_rhythm_commands()
+        self._register_science_commands()
         self._register_seismo_commands()
         self._register_echo_commands()
         self._register_cosmos_commands()

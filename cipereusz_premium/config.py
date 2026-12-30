@@ -91,6 +91,7 @@ class BotConfig:
     voice_log_path: str
     tape_enabled: bool
     detonator_enabled: bool
+    science_enabled: bool
     rhythm_enabled: bool
     seismograph_enabled: bool
     reposts_enabled: bool
@@ -225,6 +226,7 @@ def load_config() -> BotConfig:
         voice_log_path=voice_log_path,
         tape_enabled=_env_bool("TAPE_ENABLED", True),
         detonator_enabled=_env_bool("DETONATOR_ENABLED", True),
+        science_enabled=_env_bool("SCIENCE_ENABLED", True),
         rhythm_enabled=_env_bool("RHYTHM_ENABLED", True),
         seismograph_enabled=_env_bool("SEISMOGRAPH_ENABLED", True),
         reposts_enabled=_env_bool("REPOSTS_ENABLED", True),

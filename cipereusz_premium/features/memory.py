@@ -67,6 +67,7 @@ class MemoryMixin:
                     await self._forget_in_evolution()
                     await self._forget_in_language(kto.id)
                 archived = await self.archive.forget_user(kto.id) if self.archive.is_open else 0
+                self._parallel.clear()
                 visits = await self.voicelog.forget_user(kto.id) if self.voicelog.is_open else 0
                 message = (
                     f"skasowane: profil, wspomnienia ({removed}), obrazki ({pictures}), "

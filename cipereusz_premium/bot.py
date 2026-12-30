@@ -15,7 +15,7 @@ import discord
 from discord.ext import bridge, commands, tasks
 from dotenv import load_dotenv
 
-from . import anomaly, life, seismo, words
+from . import anomaly, life, parallel, seismo, words
 from .archive import Archive
 from .config import BotConfig, load_config
 from .gallery import Gallery
@@ -53,6 +53,7 @@ from .features.language import LanguageMixin
 from .features.life import LifeMixin
 from .features.memes import MemesMixin
 from .features.memory import MemoryMixin
+from .features.parallel import ParallelMixin
 from .features.pings import PingsMixin
 from .features.prophecy import ProphecyMixin
 from .features.radio import RadioMixin
@@ -112,6 +113,7 @@ class CipekBot(
     AnomalyMixin,
     EvolutionMixin,
     LifeMixin,
+    ParallelMixin,
     PingsMixin,
     RemindersMixin,
     ReportMixin,
@@ -224,6 +226,9 @@ class CipekBot(
         self._last_channel: dict[int, int] = {}
         # slowa archiwum liczone raz na jakis czas: gildia -> (kiedy, korpus)
         self._corpus: dict[int, tuple[float, words.Corpus]] = {}
+        # wyuczony rownolegly serwer: gildia -> (kanaly, dzien, wynik)
+        self._parallel: dict[int, tuple[frozenset[int], int, parallel.Study]] = {}
+        self._parallel_lock = asyncio.Lock()
         self._initialized = False
         self._init_lock = asyncio.Lock()
         self._register_commands()
@@ -262,6 +267,7 @@ class CipekBot(
         self._register_symbiosis_commands()
         self._register_chain_commands()
         self._register_journeys_commands()
+        self._register_parallel_commands()
         self._register_analysis_commands()
         self._register_memes_commands()
         self._register_anomaly_commands()
